@@ -1,0 +1,48 @@
+name: Pickup
+
+options:
+  bundleIdPrefix: com.sieradni
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "17.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  Pickup:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Pickup
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sieradni.pickup
+        PRODUCT_NAME: Pickup
+        INFOPLIST_FILE: Support/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Support/Pickup.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: NO
+        SWIFT_EMIT_LOC_STRINGS: NO
+        ONLY_ACTIVE_ARCH: NO
+
+schemes:
+  Pickup:
+    build:
+      targets:
+        Pickup: all
+    run:
+      config: Debug
+    archive:
+      config: Release

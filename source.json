@@ -1,0 +1,35 @@
+{
+  "name": "Pickup",
+  "identifier": "com.sieradni.pickup.source",
+  "subtitle": "Sleep, from the moment you pick up.",
+  "description": "Sleep tracking that starts when you put the phone down and ends when you pick it up. Reads and writes Apple Health.",
+  "iconURL": "https://raw.githubusercontent.com/sieradni/pickup/main/assets/icon.png",
+  "website": "https://github.com/sieradni/pickup",
+  "tintColor": "#6E7BFF",
+  "featuredApps": [
+    "com.sieradni.pickup"
+  ],
+  "apps": [
+    {
+      "name": "Pickup",
+      "bundleIdentifier": "com.sieradni.pickup",
+      "developerName": "sieradni",
+      "subtitle": "Sleep, from the moment you pick up.",
+      "localizedDescription": "Track a night from the moment the phone goes down to the moment it is picked up. Apple Health fills in stages and corrects the window when it knows better.\n\nShort and long term views, regularity and sleep debt, and one tap to correct any night.",
+      "iconURL": "https://raw.githubusercontent.com/sieradni/pickup/main/assets/icon.png",
+      "tintColor": "#6E7BFF",
+      "category": "healthcare-fitness",
+      "minOSVersion": "17.0",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.developer.healthkit"
+        ],
+        "privacy": {
+          "NSHealthShareUsageDescription": "Pickup reads your sleep from Health to fill in nights you did not track, and to show your sleep stages.",
+          "NSHealthUpdateUsageDescription": "Pickup saves the nights it detects to Health."
+        }
+      }
+    }
+  ]
+}
