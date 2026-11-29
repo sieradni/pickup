@@ -162,7 +162,8 @@ struct NightShape {
 
     init?(_ night: SleepNight) {
         let stages = night.stages.filter { $0.duration >= 60 }
-        guard let onsetDate = stages.filter { $0.kind != .awake }.map(\.start).min() else { return nil }
+        let sleep = stages.filter { $0.kind != .awake }
+        guard let onsetDate = sleep.map(\.start).min() else { return nil }
 
         var asleep: TimeInterval = 0
         var deep: TimeInterval = 0
