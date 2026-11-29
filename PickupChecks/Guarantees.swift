@@ -101,7 +101,22 @@ final class HealthIngestChecks: XCTestCase {
         let night = SleepNight(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
         let imported = HealthIngest.nights(from: written(at(0, 23), at(1, 7)), ours: ours)
 
-        XCTAssertTrue(imported.isEmpty)
-        XCTAssertEqual(SleepMerge.merge(night, imported.first ?? night).source, .pickup)
+        XCTAssertTrue(imported.isEmpty, "the app's own write came back as Health data")
+
+        // Exactly what the store does with whatever came back.
+        let kept = imported.reduce(night) { current, item in
+            SleepMerge.merge(
+                current,
+                SleepNight(
+                    bedtime: item.bedtime,
+                    wake: item.wake,
+                    asleep: item.asleep,
+                    source: .health,
+                    stages: item.stages
+                )
+            )
+        }
+        XCTAssertEqual(kept.source, .pickup)
+        XCTAssertEqual(kept.id, night.id)
     }
 }
