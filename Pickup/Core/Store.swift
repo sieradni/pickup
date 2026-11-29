@@ -24,6 +24,7 @@ final class Store: ObservableObject {
     private let folder: URL
     private var loaded = false
     private var importing = false
+    private var lastImport: Date?
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -119,7 +120,7 @@ final class Store: ObservableObject {
     private func closeIfNeeded(at date: Date) async {
         if let bedtime = tracking.bedtime {
             let wake = min(tracking.wakeProbe ?? date, date)
-            guard wake.timeIntervalSince(bedtime) >= 45 * 60 else { return }
+            guard isMorning(wake, after: bedtime) else { return }
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
@@ -128,10 +129,28 @@ final class Store: ObservableObject {
         }
 
         guard let last = tracking.lastActive else { return }
-        guard let night = gapNight(from: last, to: date) else { return }
+        let wake = min(tracking.wakeProbe ?? date, date)
+        guard let night = gapNight(from: last, to: wake) else {
+            if tracking.wakeProbe != nil {
+                tracking.wakeProbe = nil
+                saveTracking()
+            }
+            return
+        }
         tracking.lastActive = date
+        tracking.wakeProbe = nil
         saveTracking()
         await insert(night)
+    }
+
+    /// A night only ends on a pickup far enough from bedtime to be morning.
+    /// Opening the app at 3am must not end the night.
+    private func isMorning(_ wake: Date, after bedtime: Date) -> Bool {
+        let elapsed = wake.timeIntervalSince(bedtime)
+        guard elapsed >= 2.5 * 3600, elapsed <= 18 * 3600 else { return false }
+        if elapsed >= 5 * 3600 { return true }
+        let hour = Calendar.current.component(.hour, from: wake)
+        return hour >= 5 && hour <= 13
     }
 
     /// A night without a marked bedtime: the phone was put down, then picked up.
@@ -143,7 +162,7 @@ final class Store: ObservableObject {
         let ended = calendar.component(.hour, from: end)
         guard started >= 20 || started <= 5 else { return nil }
         guard ended >= 4 else { return nil }
-        if let existing = night(for: end), existing.source != .pickup { return nil }
+        guard night(for: end) == nil else { return nil }
         return SleepNight(bedtime: start, wake: end, source: .pickup)
     }
 
@@ -236,6 +255,7 @@ final class Store: ObservableObject {
         write(prefs, "prefs.json")
         guard enabled else { return }
         guard await ensureAccess() else { return }
+        lastImport = nil
         await importHealth()
     }
 
@@ -318,6 +338,7 @@ final class Store: ObservableObject {
 
     private func importHealth() async {
         guard !importing else { return }
+        if let lastImport, Date().timeIntervalSince(lastImport) < 600 { return }
         guard await ensureAccess() else { return }
         importing = true
         defer { importing = false }
@@ -339,6 +360,7 @@ final class Store: ObservableObject {
                 nights.append(night)
             }
         }
+        lastImport = Date()
         saveNights()
     }
 

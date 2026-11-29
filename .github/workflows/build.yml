@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/Pickup.app"
           codesign --force --sign - --entitlements Support/Pickup.entitlements "$APP"
-          codesign -d --entitlements :- "$APP"
+          codesign -d --entitlements - "$APP"
           rm -rf Payload Pickup.ipa
           mkdir Payload
           cp -R "$APP" Payload/
