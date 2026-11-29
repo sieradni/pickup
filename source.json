@@ -23,10 +23,10 @@
       "versions": [
         {
           "version": "1.0.0",
-          "date": "2026-11-29T06:49:59Z",
+          "date": "2026-11-29T06:52:57Z",
           "localizedDescription": "Sleep tracked from the moment you pick up your phone.",
           "downloadURL": "https://github.com/sieradni/pickup/releases/download/v1.0.0/Pickup.ipa",
-          "size": 624408,
+          "size": 625201,
           "minOSVersion": "17.0"
         }
       ],
