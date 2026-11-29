@@ -88,6 +88,10 @@ final class DetectionChecks: XCTestCase {
         XCTAssertEqual(Probe.next(from: at(0, 7, 25), nights: wakingAtHalfSeven), at(1, 7, 10))
     }
 
+    func testProbeUsesAnImminentTargetToday() {
+        XCTAssertEqual(Probe.next(from: at(0, 7, 0), nights: wakingAtHalfSeven), at(0, 7, 10))
+    }
+
     func testEarlyProbeIsRetriedSoon() {
         let fired = at(0, 6, 30)
         XCTAssertEqual(Probe.after(fired, recorded: false), fired.addingTimeInterval(45 * 60))
