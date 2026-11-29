@@ -37,8 +37,7 @@ jobs:
             -project Pickup.xcodeproj \
             -scheme PickupChecks \
             -destination 'platform=iOS Simulator,name=iPhone 16' \
-            CODE_SIGNING_ALLOWED=NO \
-            -quiet
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Build
         run: |

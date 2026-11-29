@@ -97,18 +97,16 @@ enum Stats {
         let today = calendar.startOfDay(for: now)
         guard let first = calendar.date(byAdding: .day, value: -(span - 1), to: today) else { return nil }
 
-        let covered = Set(nights.filter { $0.wake > first }.map(\.day))
-        guard covered.count >= 4 else { return nil }
-
         let perDay = 288
         let total = span * perDay
         var asleep = [Bool](repeating: false, count: total)
-        var known = [Bool](repeating: false, count: total)
+        var recorded = [Bool](repeating: false, count: span + 1)
 
         for night in nights where night.wake > first {
             let offset = calendar.dateComponents([.day], from: first, to: night.day).day ?? -1
-            guard offset >= 0, offset < span else { continue }
-            for index in (offset * perDay)..<((offset + 1) * perDay) { known[index] = true }
+            guard offset >= 0, offset <= span else { continue }
+            recorded[offset] = true
+            guard offset < span else { continue }
 
             mark(&asleep, total, first, night.bedtime, night.bedtime.addingTimeInterval(night.asleep), true)
             for stage in night.stages where stage.kind == .awake {
@@ -116,11 +114,23 @@ enum Stats {
             }
         }
 
+        // A day is only known end to end when the night that ended it and the
+        // night that followed it are both on record. Without the second, its
+        // evening is unmeasured rather than awake, and reading it as awake
+        // would score every night a couple of hours too low.
+        var covered = [Bool](repeating: false, count: span)
+        for offset in 0..<span {
+            covered[offset] = recorded[offset] && recorded[offset + 1]
+        }
+
         var matches = 0
         var pairs = 0
-        for index in 0..<(total - perDay) where known[index] && known[index + perDay] {
-            pairs += 1
-            if asleep[index] == asleep[index + perDay] { matches += 1 }
+        for block in 0..<(span - 1) where covered[block] && covered[block + 1] {
+            let base = block * perDay
+            for index in base..<(base + perDay) {
+                pairs += 1
+                if asleep[index] == asleep[index + perDay] { matches += 1 }
+            }
         }
         guard pairs >= perDay else { return nil }
         return max(0, 2 * Double(matches) / Double(pairs) * 100 - 100)
