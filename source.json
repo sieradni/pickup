@@ -20,7 +20,16 @@
       "tintColor": "#6E7BFF",
       "category": "healthcare-fitness",
       "minOSVersion": "17.0",
-      "versions": [],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "date": "2026-11-29T06:47:28Z",
+          "localizedDescription": "Sleep tracked from the moment you pick up your phone.",
+          "downloadURL": "https://github.com/sieradni/pickup/releases/download/v1.0.0/Pickup.ipa",
+          "size": 622897,
+          "minOSVersion": "17.0"
+        }
+      ],
       "appPermissions": {
         "entitlements": [
           "com.apple.developer.healthkit"
