@@ -72,21 +72,64 @@ enum Stats {
         return cal.date(byAdding: .minute, value: Int(minutes.rounded()) + 18 * 60, to: base)
     }
 
-    /// Standard deviation of clock time, in minutes.
-    static func spread(_ dates: [Date]) -> Double {
-        guard dates.count > 1 else { return 0 }
-        let values = dates.map(minuteOfNight)
-        let mean = values.reduce(0, +) / Double(values.count)
-        let variance = values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(values.count - 1)
-        return variance.squareRoot()
+    /// Median clock time, which one odd night cannot drag around.
+    static func medianDate(_ dates: [Date]) -> Date? {
+        guard !dates.isEmpty else { return nil }
+        let values = dates.map(minuteOfNight).sorted()
+        let middle = values.count / 2
+        let value = values.count % 2 == 0 ? (values[middle - 1] + values[middle]) / 2 : values[middle]
+        return date(minutesAfterSixPM: value)
     }
 
-    /// 1.0 = same sleep times every night, 0.0 = three hours of drift.
-    static func regularity(_ nights: [SleepNight]) -> Double {
-        let recent = Array(nights.prefix(14))
-        guard recent.count >= 3 else { return 0 }
-        let average = (spread(recent.map(\.bedtime)) + spread(recent.map(\.wake))) / 2
-        return max(0, min(1, 1 - average / 180))
+    /// The wake time this pattern keeps returning to; the probe aims at it.
+    static func typicalWake(_ nights: [SleepNight], sample: Int = 14) -> Date? {
+        medianDate(Array(nights.prefix(sample)).map(\.wake))
+    }
+
+    /// Sleep Regularity Index (Phillips et al. 2017): of the 5-minute epochs in
+    /// the window, how often the sleep/wake state matches the same clock time
+    /// 24 hours earlier. 100 is an identical day, 0 is chance, and negative
+    /// means you slept at opposite times. Unlike a bedtime deviation it does
+    /// not assume a night shape, so split and shifted schedules still score.
+    static func sri(_ nights: [SleepNight], days span: Int = 14, now: Date = Date()) -> Double? {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        guard let first = calendar.date(byAdding: .day, value: -(span - 1), to: today) else { return nil }
+
+        let covered = Set(nights.filter { $0.wake > first }.map(\.day))
+        guard covered.count >= 4 else { return nil }
+
+        let perDay = 288
+        let total = span * perDay
+        var asleep = [Bool](repeating: false, count: total)
+        var known = [Bool](repeating: false, count: total)
+
+        for night in nights where night.wake > first {
+            let offset = calendar.dateComponents([.day], from: first, to: night.day).day ?? -1
+            guard offset >= 0, offset < span else { continue }
+            for index in (offset * perDay)..<((offset + 1) * perDay) { known[index] = true }
+
+            mark(&asleep, total, first, night.bedtime, night.bedtime.addingTimeInterval(night.asleep), true)
+            for stage in night.stages where stage.kind == .awake {
+                mark(&asleep, total, first, stage.start, stage.end, false)
+            }
+        }
+
+        var matches = 0
+        var pairs = 0
+        for index in 0..<(total - perDay) where known[index] && known[index + perDay] {
+            pairs += 1
+            if asleep[index] == asleep[index + perDay] { matches += 1 }
+        }
+        guard pairs >= perDay else { return nil }
+        return 2 * Double(matches) / Double(pairs) * 100 - 100
+    }
+
+    private static func mark(_ flags: inout [Bool], _ total: Int, _ first: Date, _ start: Date, _ end: Date, _ value: Bool) {
+        let from = max(0, Int((start.timeIntervalSince(first) / 300).rounded(.down)))
+        let to = min(total, Int((end.timeIntervalSince(first) / 300).rounded(.up)))
+        guard from < to else { return }
+        for index in from..<to { flags[index] = value }
     }
 
     static func debt(_ nights: [SleepNight], goalHours: Double, days: Int) -> TimeInterval {
@@ -95,6 +138,58 @@ enum Stats {
         let target = goalHours * 3600
         return recent.reduce(0) { $0 + max(0, target - $1.asleep) }
     }
+
+    /// Averaged shape of the nights that carry stage samples.
+    static func shape(_ nights: [SleepNight]) -> ShapeSummary? {
+        let shapes = nights.compactMap { NightShape($0) }
+        guard !shapes.isEmpty else { return nil }
+        let count = Double(shapes.count)
+        return ShapeSummary(
+            onset: shapes.reduce(0) { $0 + $1.onset } / count,
+            wakings: shapes.reduce(0) { $0 + Double($1.wakings) } / count,
+            deep: shapes.reduce(0) { $0 + $1.deep } / count
+        )
+    }
+}
+
+/// What the stage samples say about the shape of one night.
+struct NightShape {
+    /// Time from bed to the first sleep stage.
+    var onset: TimeInterval
+    var wakings: Int
+    /// Share of sleep spent in deep sleep.
+    var deep: Double
+
+    init?(_ night: SleepNight) {
+        let stages = night.stages.filter { $0.duration >= 60 }
+        guard let onsetDate = stages.filter { $0.kind != .awake }.map(\.start).min() else { return nil }
+
+        var asleep: TimeInterval = 0
+        var deep: TimeInterval = 0
+        var wakings = 0
+
+        for stage in stages {
+            switch stage.kind {
+            case .awake:
+                // A five minute awakening, not a midnight blink.
+                if stage.start >= onsetDate, stage.duration >= 5 * 60 { wakings += 1 }
+            case .deep, .rem, .core, .unspecified:
+                asleep += stage.duration
+                if stage.kind == .deep { deep += stage.duration }
+            }
+        }
+        guard asleep > 0 else { return nil }
+
+        self.onset = max(0, onsetDate.timeIntervalSince(night.bedtime))
+        self.wakings = wakings
+        self.deep = deep / asleep
+    }
+}
+
+struct ShapeSummary {
+    var onset: TimeInterval
+    var wakings: Double
+    var deep: Double
 }
 
 struct Insight: Identifiable, Hashable {
@@ -173,6 +268,22 @@ enum Insights {
             )
         }
 
-        return Array(result.prefix(3))
+        if recent.count >= 9 {
+            let newest = recent.prefix(3).map { Stats.minuteOfNight($0.bedtime) }
+            let older = recent.prefix(9).suffix(3).map { Stats.minuteOfNight($0.bedtime) }
+            let shift = newest.reduce(0, +) / 3.0 - older.reduce(0, +) / 3.0
+            if abs(shift) >= 45 {
+                result.append(
+                    Insight(
+                        id: "drift",
+                        symbol: shift > 0 ? "arrow.right.circle.fill" : "arrow.left.circle.fill",
+                        value: Fmt.signedHours(shift / 60),
+                        label: shift > 0 ? "later" : "earlier"
+                    )
+                )
+            }
+        }
+
+        return Array(result.prefix(4))
     }
 }

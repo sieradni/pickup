@@ -18,13 +18,17 @@ final class Store: ObservableObject {
     @Published private(set) var prefs = Preferences()
     @Published private(set) var tracking = Tracking()
     @Published private(set) var health: HealthState = .unknown
+    @Published private(set) var motion: MotionState = .unknown
     @Published private(set) var now = Date()
 
     private let client = HealthClient()
+    private let motions = MotionClient()
     private let folder: URL
     private var loaded = false
     private var importing = false
+    private var importingMotion = false
     private var lastImport: Date?
+    private var lastMotion: Date?
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -58,6 +62,7 @@ final class Store: ObservableObject {
         nights = read([SleepNight].self, "nights.json") ?? []
         prefs = read(Preferences.self, "prefs.json") ?? Preferences()
         tracking = read(Tracking.self, "tracking.json") ?? Tracking()
+        motion = motions.state
         sortNights()
     }
 
@@ -68,6 +73,10 @@ final class Store: ObservableObject {
             await importHealth()
         }
         await closeIfNeeded(at: now)
+        if prefs.motionRead {
+            await importMotion()
+        }
+        PickupTask.schedule(at: nextProbe(from: now))
     }
 
     func tick(_ date: Date) {
@@ -78,22 +87,21 @@ final class Store: ObservableObject {
         load()
         tracking.lastActive = Date()
         saveTracking()
-        PickupTask.schedule()
+        PickupTask.schedule(at: nextProbe(from: Date()))
     }
 
     /// Called by the background probe: the phone is unlocked, so this is a pickup.
-    func recordProbe(_ date: Date) {
+    /// Returns whether the wake time was kept, so the probe knows when to try again.
+    @discardableResult
+    func recordProbe(_ date: Date) -> Bool {
         load()
-        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else { return false }
         let hour = Calendar.current.component(.hour, from: date)
-        guard hour >= 4, hour <= 14 else { return }
-        if let bedtime = tracking.bedtime, date.timeIntervalSince(bedtime) < 4 * 3600 { return }
-        if let existing = tracking.wakeProbe {
-            tracking.wakeProbe = min(existing, date)
-        } else {
-            tracking.wakeProbe = date
-        }
+        guard hour >= 3, hour <= 15 else { return false }
+        if let bedtime = tracking.bedtime, date.timeIntervalSince(bedtime) < 4 * 3600 { return false }
+        tracking.wakeProbe = min(tracking.wakeProbe ?? date, date)
         saveTracking()
+        return true
     }
 
     // MARK: - Tracking
@@ -124,7 +132,7 @@ final class Store: ObservableObject {
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
-            await insert(SleepNight(bedtime: bedtime, wake: wake, source: .pickup))
+            await insert(SleepNight(bedtime: bedtime, wake: wake, source: .manual))
             return
         }
 
@@ -265,6 +273,15 @@ final class Store: ObservableObject {
         if enabled { _ = await ensureAccess() }
     }
 
+    func setMotionRead(_ enabled: Bool) async {
+        prefs.motionRead = enabled
+        write(prefs, "prefs.json")
+        guard enabled else { return }
+        guard await ensureMotion() else { return }
+        lastMotion = nil
+        await importMotion()
+    }
+
     // MARK: - Inserting
 
     private func insert(_ night: SleepNight) async {
@@ -289,6 +306,9 @@ final class Store: ObservableObject {
             return a.asleep >= b.asleep ? a : b
         }
         if a.source != .health, b.source != .health {
+            // A marked night is what the user said; inferred nights never win.
+            if a.source == .manual, b.source != .manual { return a }
+            if b.source == .manual, a.source != .manual { return b }
             return a.window >= b.window ? a : b
         }
 
@@ -362,6 +382,98 @@ final class Store: ObservableObject {
         }
         lastImport = Date()
         saveNights()
+    }
+
+    // MARK: - Motion
+
+    private func ensureMotion() async -> Bool {
+        guard motions.available else {
+            motion = .unavailable
+            return false
+        }
+        if motion == .granted { return true }
+        if motion == .denied { return false }
+        let granted = await motions.request()
+        motion = granted ? .granted : .denied
+        return granted
+    }
+
+    /// Backfills the last seven days of phone-at-rest windows, which is all the
+    /// history iOS keeps. Silent: nothing detected here is written to Health.
+    private func importMotion() async {
+        guard !importingMotion else { return }
+        if let lastMotion, Date().timeIntervalSince(lastMotion) < 600 { return }
+        guard motion != .denied, motion != .unavailable else { return }
+        if motion == .unknown {
+            guard await ensureMotion() else { return }
+        }
+
+        importingMotion = true
+        defer { importingMotion = false }
+        lastMotion = Date()
+
+        let since = Date().addingTimeInterval(-7 * 24 * 3600)
+        guard let rests = try? await motions.rests(from: since) else { return }
+
+        var changed = false
+        for rest in rests {
+            guard !overlapsLive(rest), let night = motionNight(rest) else { continue }
+            if let index = nights.firstIndex(where: { Calendar.current.isDate($0.day, inSameDayAs: night.day) }) {
+                let merged = Self.merge(nights[index], night)
+                guard merged != nights[index] else { continue }
+                nights[index] = merged
+            } else {
+                nights.append(night)
+            }
+            changed = true
+        }
+        if changed { saveNights() }
+    }
+
+    private func overlapsLive(_ rest: MotionRest) -> Bool {
+        guard let bedtime = tracking.bedtime else { return false }
+        return rest.end > bedtime
+    }
+
+    /// The phone spent the night still: put down in the evening, picked up in
+    /// the morning. Short daytime rests are deliberately ignored.
+    private func motionNight(_ rest: MotionRest) -> SleepNight? {
+        let gap = rest.duration
+        guard gap >= 3 * 3600, gap <= 10 * 3600 else { return nil }
+        let calendar = Calendar.current
+        let started = calendar.component(.hour, from: rest.start)
+        let ended = calendar.component(.hour, from: rest.end)
+        guard started >= 20 || started <= 3 else { return nil }
+        guard ended >= 4, ended <= 15 else { return nil }
+        return SleepNight(bedtime: rest.start, wake: rest.end, source: .pickup)
+    }
+
+    /// Aim the background probe at the wake time this pattern has been showing.
+    private func nextProbe(from date: Date) -> Date {
+        let calendar = Calendar.current
+        guard let typical = Stats.typicalWake(nights) else {
+            return date.addingTimeInterval(4 * 3600)
+        }
+        let parts = calendar.dateComponents([.hour, .minute], from: typical)
+        var target: Date?
+        for offset in 0...1 {
+            guard
+                let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)),
+                let wake = calendar.date(
+                    bySettingHour: parts.hour ?? 7,
+                    minute: parts.minute ?? 0,
+                    second: 0,
+                    of: day
+                )
+            else { continue }
+            let at = wake.addingTimeInterval(-20 * 60)
+            if at.timeIntervalSince(date) > 40 * 60 {
+                target = at
+                break
+            }
+        }
+        let base = target ?? date.addingTimeInterval(4 * 3600)
+        return min(base, date.addingTimeInterval(24 * 3600))
     }
 
     // MARK: - Persistence

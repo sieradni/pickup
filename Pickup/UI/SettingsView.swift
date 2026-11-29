@@ -36,7 +36,7 @@ struct SettingsView: View {
             }
             .toolbarBackground(Ink.bg, for: .navigationBar)
         }
-        .presentationDetents([.height(440), .large])
+        .presentationDetents([.height(500), .large])
         .presentationBackground(Ink.bg)
     }
 
@@ -90,18 +90,22 @@ struct SettingsView: View {
                     set: { value in Task { await store.setHealthWrite(value) } }
                 )
             )
+            Rectangle().fill(Ink.line).frame(height: 1)
+            toggleRow(
+                symbol: "figure.walk.motion",
+                title: "Motion",
+                isOn: Binding(
+                    get: { store.prefs.motionRead },
+                    set: { value in Task { await store.setMotionRead(value) } }
+                )
+            )
             if store.health == .denied || store.health == .unavailable {
                 Rectangle().fill(Ink.line).frame(height: 1)
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(store.health == .denied ? "Denied" : "Unavailable")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                    Spacer()
-                }
-                .foregroundStyle(Color(hex: 0xFFB07A))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                warning(store.health == .denied ? "Denied" : "Unavailable")
+            }
+            if store.motion == .denied || store.motion == .unavailable {
+                Rectangle().fill(Ink.line).frame(height: 1)
+                warning(store.motion == .denied ? "Denied" : "Unavailable")
             }
         }
         .card(radius: 20)
@@ -135,6 +139,19 @@ struct SettingsView: View {
             .frame(height: 54)
         }
         .card(radius: 20)
+    }
+
+    private func warning(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+            Text(text)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+            Spacer()
+        }
+        .foregroundStyle(Color(hex: 0xFFB07A))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     private func toggleRow(symbol: String, title: String, isOn: Binding<Bool>) -> some View {

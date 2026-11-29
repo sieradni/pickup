@@ -16,6 +16,7 @@ struct TrendsView: View {
                     picker
                     chartCard
                     tiles
+                    stages
                     insightList
                 }
                 .padding(.horizontal, 22)
@@ -110,7 +111,7 @@ struct TrendsView: View {
             )
             Tile(
                 symbol: "waveform.path.ecg",
-                value: "\(Int((Stats.regularity(store.nights) * 100).rounded()))%",
+                value: regularity,
                 label: "regularity",
                 tint: Color(hex: 0x5FE3B0)
             )
@@ -121,6 +122,55 @@ struct TrendsView: View {
                 tint: Color(hex: 0xFF9C6B)
             )
         }
+    }
+
+    private var regularity: String {
+        guard let value = Stats.sri(store.nights) else { return "—" }
+        return "\(Int(max(0, value).rounded()))%"
+    }
+
+    @ViewBuilder
+    private var stages: some View {
+        if let shape = Stats.shape(current) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("STAGES")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .tracking(1.6)
+                    .foregroundStyle(Ink.faded)
+                HStack(spacing: 0) {
+                    metric(Fmt.duration(shape.onset), caption: "onset")
+                    rule
+                    metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
+                    rule
+                    metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .card()
+        }
+    }
+
+    private func metric(_ value: String, caption: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Ink.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(caption)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Ink.faded)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var rule: some View {
+        Rectangle()
+            .fill(Ink.line)
+            .frame(width: 1, height: 30)
+            .padding(.horizontal, 12)
     }
 
     private var insightList: some View {

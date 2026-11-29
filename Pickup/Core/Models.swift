@@ -110,6 +110,23 @@ struct Preferences: Codable, Equatable, Sendable {
     var healthRead: Bool = true
     var healthWrite: Bool = true
     var haptics: Bool = true
+    var motionRead: Bool = true
+}
+
+/// Every preference decodes on its own, so adding one never resets the rest.
+extension Preferences {
+    private enum Key: String, CodingKey {
+        case goalHours, healthRead, healthWrite, haptics, motionRead
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        goalHours = (try? container.decodeIfPresent(Double.self, forKey: .goalHours)) ?? 8
+        healthRead = (try? container.decodeIfPresent(Bool.self, forKey: .healthRead)) ?? true
+        healthWrite = (try? container.decodeIfPresent(Bool.self, forKey: .healthWrite)) ?? true
+        haptics = (try? container.decodeIfPresent(Bool.self, forKey: .haptics)) ?? true
+        motionRead = (try? container.decodeIfPresent(Bool.self, forKey: .motionRead)) ?? true
+    }
 }
 
 struct Tracking: Codable, Equatable, Sendable {

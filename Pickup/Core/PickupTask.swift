@@ -9,17 +9,19 @@ enum PickupTask {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
             let date = Date()
             Task { @MainActor in
-                Store.shared.recordProbe(date)
+                let recorded = Store.shared.recordProbe(date)
+                schedule(at: date.addingTimeInterval(recorded ? 6 * 3600 : 45 * 60))
             }
-            schedule()
             task.setTaskCompleted(success: true)
         }
     }
 
-    static func schedule() {
+    /// Aimed at the expected morning, so the probe lands near the actual wake
+    /// instead of firing a fixed number of hours into the night.
+    static func schedule(at date: Date) {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date().addingTimeInterval(4 * 3600)
+        request.earliestBeginDate = date
         try? BGTaskScheduler.shared.submit(request)
     }
 }
