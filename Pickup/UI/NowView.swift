@@ -5,6 +5,9 @@ struct NowView: View {
     @State private var showSettings = false
     @State private var editing: NightRef?
     @State private var pulse = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 52
+    @ScaledMetric(relativeTo: .largeTitle) private var ringBase: CGFloat = 268
 
     var body: some View {
         ZStack {
@@ -35,32 +38,24 @@ struct NowView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(Date.now.formatted(.dateTime.weekday(.wide)))
-                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .font(.pickupTitle)
                     .foregroundStyle(Ink.text)
                 HStack(spacing: 6) {
                     if store.sleeping {
                         Circle()
-                            .fill(Color(hex: 0x5FE3B0))
+                            .fill(Ink.positive)
                             .frame(width: 6, height: 6)
                             .opacity(pulse ? 0.25 : 1)
                     }
                     Text(subtitle)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.pickupFootnote)
                         .foregroundStyle(Ink.dim)
                 }
             }
             Spacer()
-            Button {
+            IconButton(symbol: "gearshape.fill") {
                 showSettings = true
-            } label: {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 40, height: 40)
-                    .background(Ink.surface.opacity(0.55), in: Circle())
-                    .overlay(Circle().stroke(Ink.line, lineWidth: 1))
             }
-            .buttonStyle(.plain)
         }
         .onAppear {
             withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
@@ -82,53 +77,67 @@ struct NowView: View {
                 progress: progress,
                 gradient: store.sleeping ? Glow.sleep : Glow.dawn
             )
-            .frame(width: 268, height: 268)
+            .frame(width: ringDiameter, height: ringDiameter)
 
             VStack(spacing: 10) {
                 Text(value)
-                    .font(.system(size: 52, weight: .semibold, design: .rounded))
+                    .font(.system(size: displaySize, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Ink.text)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.55)
+                    .minimumScaleFactor(0.35)
                     .contentTransition(.numericText())
                 Text(label)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.pickupMicro)
                     .tracking(2.2)
                     .foregroundStyle(Ink.faded)
             }
-            .padding(.horizontal, 40)
+            .padding(.horizontal, 28)
         }
         .padding(.top, 6)
     }
 
+    private var ringDiameter: CGFloat { min(ringBase, 360) }
+
+    @ViewBuilder
     private var times: some View {
-        HStack(spacing: 10) {
-            timePill(
-                symbol: "moon.fill",
-                value: store.sleeping
-                    ? store.tracking.bedtime.map(Fmt.clock)
-                    : store.lastNight.map { Fmt.clock($0.bedtime) }
-            )
-            timePill(
-                symbol: "sunrise.fill",
-                value: store.sleeping ? nil : store.lastNight.map { Fmt.clock($0.wake) }
-            )
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 10) {
+                pills
+            }
+        } else {
+            HStack(spacing: 10) {
+                pills
+            }
         }
+    }
+
+    @ViewBuilder
+    private var pills: some View {
+        timePill(
+            symbol: "moon.fill",
+            value: store.sleeping
+                ? store.tracking.bedtime.map(Fmt.clock)
+                : store.lastNight.map { Fmt.clock($0.bedtime) }
+        )
+        timePill(
+            symbol: "sunrise.fill",
+            value: store.sleeping ? nil : store.lastNight.map { Fmt.clock($0.wake) }
+        )
     }
 
     private func timePill(symbol: String, value: String?) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.pickupMicro)
                 .foregroundStyle(Ink.faded)
             Text(value ?? "—")
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .font(.pickupLabel)
                 .monospacedDigit()
                 .foregroundStyle(value == nil ? Ink.faded : Ink.text)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 44)
+        .frame(minHeight: Layout.minTarget)
         .background(Ink.surface.opacity(0.4), in: Capsule())
         .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
     }
@@ -140,11 +149,11 @@ struct NowView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: store.sleeping ? "sunrise.fill" : "moon.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.pickupHeadline)
                     Text(store.sleeping ? "Wake" : "Sleep")
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .font(.pickupBody)
                 }
-                .foregroundStyle(store.sleeping ? Color(hex: 0x231404) : Color.white)
+                .foregroundStyle(store.sleeping ? Color(hex: Palette.dawnInk) : Ink.onAccent)
                 .frame(maxWidth: .infinity)
                 .frame(height: 56)
                 .background {
@@ -159,17 +168,9 @@ struct NowView: View {
             .buttonStyle(.plain)
 
             if let last = store.lastNight, !store.sleeping {
-                Button {
+                IconButton(symbol: "slider.horizontal.3", diameter: 56) {
                     editing = NightRef(id: last.id)
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Ink.dim)
-                        .frame(width: 56, height: 56)
-                        .background(Ink.surface.opacity(0.55), in: Circle())
-                        .overlay(Circle().stroke(Ink.line, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -179,12 +180,12 @@ struct NowView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("LAST 14")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.pickupMicro)
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
                 Spacer()
                 Text(recent.isEmpty ? "—" : Fmt.compact(Stats.average(recent)))
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .font(.pickupCaption)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
             }

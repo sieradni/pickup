@@ -24,10 +24,6 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>NSHealthShareUsageDescription</key>
-	<string>Pickup reads your sleep from Health to fill in nights you did not track, and to show your sleep stages.</string>
-	<key>NSHealthUpdateUsageDescription</key>
-	<string>Pickup saves the nights it detects to Health.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Pickup reads motion to tell when the phone was put down and picked up again.</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>

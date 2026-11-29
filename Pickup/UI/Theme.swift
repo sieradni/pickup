@@ -13,23 +13,27 @@ extension Color {
 }
 
 enum Ink {
-    static let bg = Color(hex: 0x080A12)
-    static let surface = Color(hex: 0x151A2B)
-    static let text = Color(hex: 0xEEF0F8)
-    static let dim = Color(hex: 0x9298AE)
-    static let faded = Color(hex: 0x5B6176)
-    static let accent = Color(hex: 0x6E7BFF)
+    static let bg = Color(hex: Palette.bg)
+    static let surface = Color(hex: Palette.surface)
+    static let text = Color(hex: Palette.text)
+    static let dim = Color(hex: Palette.dim)
+    static let faded = Color(hex: Palette.faded)
+    static let accent = Color(hex: Palette.accent)
+    static let onAccent = Color(hex: Palette.onAccent)
+    static let positive = Color(hex: Palette.positive)
+    static let warning = Color(hex: Palette.warning)
+    static let danger = Color(hex: Palette.danger)
     static let line = Color.white.opacity(0.07)
 }
 
 enum Glow {
     static let sleep = LinearGradient(
-        colors: [Color(hex: 0x5566FF), Color(hex: 0xA46BFF)],
+        colors: [Color(hex: Palette.sleepStart), Color(hex: Palette.sleepEnd)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
     static let dawn = LinearGradient(
-        colors: [Color(hex: 0xFF9C6B), Color(hex: 0xFFD9A0)],
+        colors: [Color(hex: Palette.dawnStart), Color(hex: Palette.dawnEnd)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -38,25 +42,39 @@ enum Glow {
 enum StageInk {
     static func color(_ kind: StageKind) -> Color {
         switch kind {
-        case .deep: return Color(hex: 0x35409F)
-        case .core: return Color(hex: 0x6E7BFF)
-        case .rem: return Color(hex: 0xA46BFF)
-        case .awake: return Color(hex: 0xFFB07A)
-        case .unspecified: return Color(hex: 0x8C95C4)
+        case .deep: return Color(hex: Palette.deep)
+        case .core: return Color(hex: Palette.core)
+        case .rem: return Color(hex: Palette.rem)
+        case .awake: return Color(hex: Palette.awake)
+        case .unspecified: return Color(hex: Palette.unspecified)
         }
     }
+}
+
+/// Every size is a text style, so nothing stays fixed when the reader asks for
+/// larger type. `ringSize` and `sheetSize` are scaled metrics, set by their views.
+extension Font {
+    static let pickupDisplay = Font.system(.largeTitle, design: .rounded, weight: .semibold)
+    static let pickupTitle = Font.system(.title2, design: .rounded, weight: .semibold)
+    static let pickupValue = Font.system(.title3, design: .rounded, weight: .semibold)
+    static let pickupBody = Font.system(.body, design: .rounded, weight: .semibold)
+    static let pickupHeadline = Font.system(.callout, design: .rounded, weight: .semibold)
+    static let pickupLabel = Font.system(.subheadline, design: .rounded, weight: .medium)
+    static let pickupFootnote = Font.system(.footnote, design: .rounded, weight: .medium)
+    static let pickupCaption = Font.system(.caption, design: .rounded, weight: .medium)
+    static let pickupMicro = Font.system(.caption2, design: .rounded, weight: .bold)
 }
 
 struct NightSky: View {
     var body: some View {
         LinearGradient(
-            colors: [Color(hex: 0x0D1329), Ink.bg, Color(hex: 0x05060B)],
+            colors: [Color(hex: Palette.skyTop), Ink.bg, Color(hex: Palette.skyBottom)],
             startPoint: .top,
             endPoint: .bottom
         )
         .overlay(alignment: .top) {
             RadialGradient(
-                colors: [Color(hex: 0x2B3A7C).opacity(0.5), .clear],
+                colors: [Color(hex: Palette.glow).opacity(0.5), .clear],
                 center: .top,
                 startRadius: 0,
                 endRadius: 430

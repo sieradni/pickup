@@ -1,3 +1,4 @@
+#if HEALTHKIT
 import Foundation
 import HealthKit
 
@@ -15,13 +16,6 @@ enum HealthError: LocalizedError {
     }
 }
 
-struct HealthNight: Sendable {
-    var bedtime: Date
-    var wake: Date
-    var asleep: TimeInterval
-    var stages: [Stage]
-}
-
 final class HealthClient {
     private let store = HKHealthStore()
 
@@ -30,6 +24,8 @@ final class HealthClient {
     private var sleepType: HKCategoryType? {
         HKObjectType.categoryType(forIdentifier: .sleepAnalysis)
     }
+
+    private var bundle: String { Bundle.main.bundleIdentifier ?? "" }
 
     func request() async throws {
         guard available, let sleepType else { throw HealthError.unavailable }
@@ -46,6 +42,8 @@ final class HealthClient {
         }
     }
 
+    /// Samples this app wrote are filtered out by `HealthIngest`, so a night it
+    /// detected never returns labelled as Health data.
     func nights(since start: Date) async throws -> [HealthNight] {
         guard available, let sleepType else { throw HealthError.unavailable }
         let predicate = HKQuery.predicateForSamples(withStart: start, end: nil, options: [])
@@ -53,24 +51,30 @@ final class HealthClient {
             predicates: [.categorySample(type: sleepType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\HKCategorySample.startDate, order: .forward)]
         )
+        // Sorted oldest first so clusters form in time order.
         let samples = try await descriptor.result(for: store)
-        return Self.group(samples)
+        return HealthIngest.nights(from: samples.map(Self.fact), ours: bundle)
     }
 
     func write(_ night: SleepNight) async throws {
         guard available, let sleepType else { throw HealthError.unavailable }
+        // The external UUID is how the app finds and replaces its own samples
+        // later, without storing Health identifiers on disk.
+        let metadata: [String: Any] = [HKMetadataKeyExternalUUID: night.id.uuidString]
         let inBed = HKCategorySample(
             type: sleepType,
             value: HKCategoryValueSleepAnalysis.inBed.rawValue,
             start: night.bedtime,
-            end: night.wake
+            end: night.wake,
+            metadata: metadata
         )
         let asleepEnd = night.bedtime.addingTimeInterval(min(night.asleep, night.window))
         let asleep = HKCategorySample(
             type: sleepType,
             value: HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue,
             start: night.bedtime,
-            end: max(asleepEnd, night.bedtime.addingTimeInterval(60))
+            end: max(asleepEnd, night.bedtime.addingTimeInterval(60)),
+            metadata: metadata
         )
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             store.save([inBed, asleep]) { success, error in
@@ -85,48 +89,44 @@ final class HealthClient {
         }
     }
 
-    private static func group(_ samples: [HKCategorySample]) -> [HealthNight] {
-        var clusters: [[HKCategorySample]] = []
-        var current: [HKCategorySample] = []
-        var lastEnd: Date?
-
-        for sample in samples {
-            if let end = lastEnd, sample.startDate.timeIntervalSince(end) > 5 * 3600 {
-                if !current.isEmpty { clusters.append(current) }
-                current = []
+    /// Removes only the samples this app wrote for a night, so a manual edit or
+    /// delete in the app does not leave a stale night behind in Health.
+    func remove(_ id: UUID) async throws {
+        guard available, let sleepType else { throw HealthError.unavailable }
+        let predicate = HKQuery.predicateForObjects(
+            withMetadataKey: HKMetadataKeyExternalUUID,
+            operatorType: .equalTo,
+            value: id.uuidString
+        )
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.categorySample(type: sleepType, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\HKCategorySample.startDate, order: .forward)]
+        )
+        let samples = try await descriptor.result(for: store)
+        let mine = samples.filter { $0.sourceRevision.source.bundleIdentifier == bundle }
+        guard !mine.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            store.delete(mine) { success, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: HealthError.writeFailed)
+                }
             }
-            current.append(sample)
-            lastEnd = max(lastEnd ?? sample.endDate, sample.endDate)
         }
-        if !current.isEmpty { clusters.append(current) }
+    }
 
-        var result: [HealthNight] = []
-        for cluster in clusters {
-            guard
-                let start = cluster.map(\.startDate).min(),
-                let end = cluster.map(\.endDate).max()
-            else { continue }
-
-            let asleep = cluster
-                .filter { Self.stage(for: $0.value) != nil && $0.value != HKCategoryValueSleepAnalysis.awake.rawValue }
-                .reduce(0.0) { $0 + $1.endDate.timeIntervalSince($1.startDate) }
-            guard asleep >= 45 * 60 else { continue }
-
-            let stages = cluster.compactMap { sample -> Stage? in
-                guard let kind = Self.stage(for: sample.value) else { return nil }
-                return Stage(kind: kind, start: sample.startDate, end: sample.endDate)
-            }
-
-            result.append(
-                HealthNight(
-                    bedtime: start,
-                    wake: end,
-                    asleep: min(asleep, end.timeIntervalSince(start)),
-                    stages: stages
-                )
-            )
-        }
-        return result
+    private static func fact(_ sample: HKCategorySample) -> HealthSampleFact {
+        let kind = stage(for: sample.value)
+        return HealthSampleFact(
+            start: sample.startDate,
+            end: sample.endDate,
+            kind: kind,
+            asleep: kind != nil && kind != .awake,
+            source: sample.sourceRevision.source.bundleIdentifier
+        )
     }
 
     private static func stage(for value: Int) -> StageKind? {
@@ -142,3 +142,4 @@ final class HealthClient {
         }
     }
 }
+#endif

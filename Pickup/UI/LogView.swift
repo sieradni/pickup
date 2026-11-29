@@ -3,6 +3,7 @@ import SwiftUI
 struct LogView: View {
     @EnvironmentObject private var store: Store
     @State private var editing: NightRef?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ZStack {
@@ -11,7 +12,7 @@ struct LogView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(groups, id: \.month) { group in
                         Text(group.month.formatted(.dateTime.month(.wide).year()))
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .font(.pickupMicro)
                             .tracking(1.6)
                             .foregroundStyle(Ink.faded)
                             .padding(.top, 22)
@@ -32,7 +33,7 @@ struct LogView: View {
 
             if store.nights.isEmpty {
                 Image(systemName: "moon.stars.fill")
-                    .font(.system(size: 40, weight: .light))
+                    .font(.system(.largeTitle, design: .rounded, weight: .light))
                     .foregroundStyle(Ink.surface)
             }
         }
@@ -66,46 +67,52 @@ struct LogView: View {
             HStack(spacing: 14) {
                 VStack(spacing: 0) {
                     Text(night.day.formatted(.dateTime.day()))
-                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .font(.pickupValue)
                         .monospacedDigit()
                         .foregroundStyle(Ink.text)
                     Text(night.day.formatted(.dateTime.weekday(.narrow)))
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.pickupMicro)
                         .foregroundStyle(Ink.faded)
                 }
-                .frame(width: 30)
+                .frame(minWidth: 30)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Ink.surface)
-                            .frame(height: 6)
-                        Capsule()
-                            .fill(night.hours < store.prefs.goalHours - 1.5 ? Glow.dawn : Glow.sleep)
-                            .frame(
-                                width: max(6, geo.size.width * fraction(night)),
-                                height: 6
-                            )
-                    }
-                    .frame(height: 6)
+                if !typeSize.isAccessibilitySize {
+                    bar(night)
                 }
-                .frame(height: 6)
 
                 Text(Fmt.compact(night.asleep))
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.pickupFootnote)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
-                    .frame(width: 46, alignment: .trailing)
+                    .frame(minWidth: 46, alignment: .trailing)
 
-                Image(systemName: night.source.symbol)
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Ink.faded)
-                    .frame(width: 12)
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: night.source.symbol)
+                        .font(.pickupMicro)
+                        .foregroundStyle(Ink.faded)
+                        .frame(width: 12)
+                }
             }
-            .padding(.vertical, 11)
+            .padding(.vertical, 6)
+            .frame(minHeight: Layout.minTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func bar(_ night: SleepNight) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Ink.surface)
+                    .frame(height: 6)
+                Capsule()
+                    .fill(night.hours < store.prefs.goalHours - 1.5 ? Glow.dawn : Glow.sleep)
+                    .frame(width: max(6, geo.size.width * fraction(night)), height: 6)
+            }
+            .frame(height: 6)
+        }
+        .frame(height: 6)
     }
 
     private func fraction(_ night: SleepNight) -> CGFloat {

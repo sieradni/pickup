@@ -21,7 +21,9 @@ final class Store: ObservableObject {
     @Published private(set) var motion: MotionState = .unknown
     @Published private(set) var now = Date()
 
+#if HEALTHKIT
     private let client = HealthClient()
+#endif
     private let motions = MotionClient()
     private let folder: URL
     private var loaded = false
@@ -69,9 +71,11 @@ final class Store: ObservableObject {
     func refresh() async {
         load()
         now = Date()
+#if HEALTHKIT
         if prefs.healthRead {
             await importHealth()
         }
+#endif
         await closeIfNeeded(at: now)
         if prefs.motionRead {
             await importMotion()
@@ -180,11 +184,14 @@ final class Store: ObservableObject {
         guard let index = nights.firstIndex(where: { $0.id == night.id }) else { return }
         nights[index] = night
         saveNights()
+        syncEdited(night)
     }
 
     func delete(_ id: UUID) {
+        let source = nights.first { $0.id == id }?.source
         nights.removeAll { $0.id == id }
         saveNights()
+        syncDeleted(id, source: source)
     }
 
     func setBedtime(_ id: UUID, to time: Date) {
@@ -258,6 +265,7 @@ final class Store: ObservableObject {
         Feedback.tap(enabled)
     }
 
+#if HEALTHKIT
     func setHealthRead(_ enabled: Bool) async {
         prefs.healthRead = enabled
         write(prefs, "prefs.json")
@@ -272,6 +280,7 @@ final class Store: ObservableObject {
         write(prefs, "prefs.json")
         if enabled { _ = await ensureAccess() }
     }
+#endif
 
     func setMotionRead(_ enabled: Bool) async {
         prefs.motionRead = enabled
@@ -295,13 +304,55 @@ final class Store: ObservableObject {
         }
         saveNights()
 
-        if merged.source != .health, prefs.healthWrite, await ensureAccess() {
-            try? await client.write(merged)
+        writeToHealth(merged)
+    }
+
+    /// Health mirrors only the nights this app recorded; another device's
+    /// samples are never rewritten or deleted.
+    private func writeToHealth(_ night: SleepNight) {
+#if HEALTHKIT
+        guard night.source != .health, prefs.healthWrite else { return }
+        Task {
+            guard await ensureAccess() else { return }
+            try? await client.write(night)
+        }
+#endif
+    }
+
+#if HEALTHKIT
+    private var healthWork: [UUID: Task<Void, Never>] = [:]
+
+    /// Date pickers deliver a value per tick, so Health is updated once the
+    /// edit settles rather than on every change.
+    private func syncEdited(_ night: SleepNight) {
+        guard night.source != .health, prefs.healthWrite else { return }
+        healthWork[night.id]?.cancel()
+        healthWork[night.id] = Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            guard await ensureAccess() else { return }
+            try? await client.remove(night.id)
+            try? await client.write(night)
         }
     }
 
+    private func syncDeleted(_ id: UUID, source: SleepSource?) {
+        healthWork[id]?.cancel()
+        healthWork[id] = nil
+        guard source != .health, prefs.healthWrite else { return }
+        Task {
+            guard await ensureAccess() else { return }
+            try? await client.remove(id)
+        }
+    }
+#else
+    private func syncEdited(_ night: SleepNight) {}
+    private func syncDeleted(_ id: UUID, source: SleepSource?) {}
+#endif
+
     // MARK: - Health
 
+#if HEALTHKIT
     private func ensureAccess() async -> Bool {
         guard client.available else {
             health = .unavailable
@@ -346,6 +397,7 @@ final class Store: ObservableObject {
         lastImport = Date()
         saveNights()
     }
+#endif
 
     // MARK: - Motion
 

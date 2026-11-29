@@ -39,34 +39,54 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 16' \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Build
+      - name: Design guard
+        run: python3 scripts/design.py
+
+      - name: Build both configurations
         run: |
           set -o pipefail
-          xcodebuild \
-            -project Pickup.xcodeproj \
-            -scheme Pickup \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            -quiet \
-            build
+          for CONFIG in Release ReleaseHealth; do
+            echo "building $CONFIG"
+            xcodebuild \
+              -project Pickup.xcodeproj \
+              -scheme Pickup \
+              -configuration "$CONFIG" \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath "build-$CONFIG" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              -quiet \
+              build
+          done
 
       - name: Package
         run: |
           set -euo pipefail
-          APP="build/Build/Products/Release-iphoneos/Pickup.app"
-          codesign --force --sign - --entitlements Support/Pickup.entitlements "$APP"
-          codesign -d --entitlements - "$APP"
-          rm -rf Payload Pickup.ipa
-          mkdir Payload
-          cp -R "$APP" Payload/
-          zip -qry Pickup.ipa Payload
-          ls -l Pickup.ipa
-          VERSION=$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")
+          LITE="build-Release/Build/Products/Release-iphoneos/Pickup.app"
+          FULL="build-ReleaseHealth/Build/Products/ReleaseHealth-iphoneos/Pickup.app"
+
+          codesign --force --sign - "$LITE"
+          codesign --force --sign - --entitlements Support/PickupHealth.entitlements "$FULL"
+
+          if codesign -d --entitlements - "$LITE" 2>&1 | grep -q healthkit; then
+            echo "the free-signed build must not declare HealthKit"
+            exit 1
+          fi
+          codesign -d --entitlements - "$FULL" 2>&1 | grep -q healthkit
+
+          pack() {
+            rm -rf Payload "$1"
+            mkdir Payload
+            cp -R "$2" Payload/
+            zip -qry "$1" Payload
+            ls -l "$1"
+          }
+          pack Pickup.ipa "$LITE"
+          pack PickupHealth.ipa "$FULL"
+
+          VERSION=$(plutil -extract CFBundleShortVersionString raw "$LITE/Info.plist")
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Publish release
@@ -76,22 +96,24 @@ jobs:
           set -euo pipefail
           TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Pickup.ipa --clobber
+            gh release upload "$TAG" Pickup.ipa PickupHealth.ipa --clobber
           else
-            gh release create "$TAG" Pickup.ipa \
+            gh release create "$TAG" Pickup.ipa PickupHealth.ipa \
               --title "Pickup $VERSION" \
-              --notes "Ad-hoc signed build for SideStore. iOS 17 or later."
+              --notes "Ad-hoc signed builds for SideStore, iOS 17 or later. Pickup.ipa carries no HealthKit entitlement and installs on a free Apple ID. PickupHealth.ipa adds Health read and write, and needs an account that can provision HealthKit."
           fi
 
-      - name: Verify release asset
+      - name: Verify release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          LOCAL=$(stat -f%z Pickup.ipa)
-          REMOTE=$(gh release view "v$VERSION" --json assets --jq '.assets[] | select(.name == "Pickup.ipa") | .size')
-          test "$LOCAL" = "$REMOTE" || { echo "asset is $REMOTE bytes, build is $LOCAL"; exit 1; }
-          echo "asset matches the build at $LOCAL bytes"
+          for ASSET in Pickup.ipa PickupHealth.ipa; do
+            LOCAL=$(stat -f%z "$ASSET")
+            REMOTE=$(gh release view "v$VERSION" --json assets --jq ".assets[] | select(.name == \"$ASSET\") | .size")
+            test "$LOCAL" = "$REMOTE" || { echo "$ASSET is $REMOTE bytes, build is $LOCAL"; exit 1; }
+            echo "$ASSET matches the build at $LOCAL bytes"
+          done
 
       - name: Sync source manifest
         run: |

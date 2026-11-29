@@ -3,6 +3,8 @@ import SwiftUI
 struct NightSheet: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var durationSize: CGFloat = 38
     let nightID: UUID
 
     var body: some View {
@@ -19,14 +21,16 @@ struct NightSheet: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.pickupCaption)
                             .foregroundStyle(Ink.dim)
+                            .frame(width: Layout.minTarget, height: Layout.minTarget)
+                            .contentShape(Rectangle())
                     }
                 }
             }
             .toolbarBackground(Ink.bg, for: .navigationBar)
         }
-        .presentationDetents([.height(430), .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(430), .large])
         .presentationBackground(Ink.bg)
         .presentationDragIndicator(.hidden)
     }
@@ -37,18 +41,20 @@ struct NightSheet: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(Fmt.duration(night.asleep))
-                            .font(.system(size: 38, weight: .semibold, design: .rounded))
+                            .font(.system(size: durationSize, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(Ink.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.4)
                         Text(night.day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .font(.pickupCaption)
                             .foregroundStyle(Ink.dim)
                     }
                     Spacer()
                     Image(systemName: night.source.symbol)
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.pickupCaption)
                         .foregroundStyle(Ink.faded)
-                        .frame(width: 32, height: 32)
+                        .frame(width: Layout.minTarget, height: Layout.minTarget)
                         .background(Ink.surface, in: Circle())
                 }
 
@@ -87,12 +93,12 @@ struct NightSheet: View {
                         Image(systemName: "trash")
                         Text("Delete")
                     }
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color(hex: 0xFF7E7E))
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.danger)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
+                    .frame(minHeight: Layout.rowHeight)
                     .background(
-                        Color(hex: 0xFF7E7E).opacity(0.08),
+                        Ink.danger.opacity(0.08),
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                     )
                 }
@@ -132,18 +138,20 @@ struct NightSheet: View {
     private func timeRow(symbol: String, title: String, date: Binding<Date>) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.pickupCaption)
                 .foregroundStyle(Ink.dim)
                 .frame(width: 18)
             Text(title)
-                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .font(.pickupLabel)
                 .foregroundStyle(Ink.text)
             Spacer()
             DatePicker("", selection: date, displayedComponents: .hourAndMinute)
                 .labelsHidden()
                 .datePickerStyle(.compact)
                 .tint(Ink.dim)
+                .frame(minHeight: Layout.minTarget)
         }
-        .frame(height: 54)
+        .padding(.vertical, 4)
+        .frame(minHeight: Layout.rowHeight)
     }
 }

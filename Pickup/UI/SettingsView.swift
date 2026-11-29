@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -11,7 +12,7 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         goal
-                        healthCard
+                        sensorsCard
                         miscCard
                     }
                     .padding(20)
@@ -21,7 +22,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Text("Settings")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .font(.pickupHeadline)
                         .foregroundStyle(Ink.text)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -29,14 +30,14 @@ struct SettingsView: View {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.pickupCaption)
                             .foregroundStyle(Ink.dim)
                     }
                 }
             }
             .toolbarBackground(Ink.bg, for: .navigationBar)
         }
-        .presentationDetents([.height(500), .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(500), .large])
         .presentationBackground(Ink.bg)
     }
 
@@ -44,15 +45,15 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: "target")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                     .frame(width: 22)
                 Text("Goal")
-                    .font(.system(size: 15, weight: .medium, design: .rounded))
+                    .font(.pickupLabel)
                     .foregroundStyle(Ink.text)
                 Spacer()
                 Text(Fmt.goal(store.prefs.goalHours))
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .font(.pickupBody)
                     .monospacedDigit()
                     .foregroundStyle(Ink.text)
                     .contentTransition(.numericText())
@@ -71,8 +72,10 @@ struct SettingsView: View {
         .card(radius: 20)
     }
 
-    private var healthCard: some View {
+    /// Health rows only exist in the build that carries the capability.
+    private var sensorsCard: some View {
         VStack(spacing: 0) {
+#if HEALTHKIT
             toggleRow(
                 symbol: "heart.fill",
                 title: "Health",
@@ -81,7 +84,7 @@ struct SettingsView: View {
                     set: { value in Task { await store.setHealthRead(value) } }
                 )
             )
-            Rectangle().fill(Ink.line).frame(height: 1)
+            divider
             toggleRow(
                 symbol: "square.and.arrow.down",
                 title: "Save nights",
@@ -90,7 +93,8 @@ struct SettingsView: View {
                     set: { value in Task { await store.setHealthWrite(value) } }
                 )
             )
-            Rectangle().fill(Ink.line).frame(height: 1)
+            divider
+#endif
             toggleRow(
                 symbol: "figure.walk.motion",
                 title: "Motion",
@@ -99,16 +103,22 @@ struct SettingsView: View {
                     set: { value in Task { await store.setMotionRead(value) } }
                 )
             )
+#if HEALTHKIT
             if store.health == .denied || store.health == .unavailable {
-                Rectangle().fill(Ink.line).frame(height: 1)
+                divider
                 warning(store.health == .denied ? "Denied" : "Unavailable")
             }
+#endif
             if store.motion == .denied || store.motion == .unavailable {
-                Rectangle().fill(Ink.line).frame(height: 1)
+                divider
                 warning(store.motion == .denied ? "Denied" : "Unavailable")
             }
         }
         .card(radius: 20)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Ink.line).frame(height: 1)
     }
 
     private var miscCard: some View {
@@ -124,19 +134,19 @@ struct SettingsView: View {
             Rectangle().fill(Ink.line).frame(height: 1)
             HStack(spacing: 12) {
                 Image(systemName: "moon.stars.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                     .frame(width: 22)
                 Text("Pickup")
-                    .font(.system(size: 15, weight: .medium, design: .rounded))
+                    .font(.pickupLabel)
                     .foregroundStyle(Ink.text)
                 Spacer()
                 Text(version)
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .font(.pickupCaption)
                     .foregroundStyle(Ink.faded)
             }
             .padding(.horizontal, 16)
-            .frame(height: 54)
+            .frame(minHeight: Layout.rowHeight)
         }
         .card(radius: 20)
     }
@@ -144,12 +154,12 @@ struct SettingsView: View {
     private func warning(_ text: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.pickupMicro)
             Text(text)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .font(.pickupCaption)
             Spacer()
         }
-        .foregroundStyle(Color(hex: 0xFFB07A))
+        .foregroundStyle(Ink.warning)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
@@ -157,19 +167,21 @@ struct SettingsView: View {
     private func toggleRow(symbol: String, title: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.pickupFootnote)
                 .foregroundStyle(Ink.dim)
                 .frame(width: 22)
             Text(title)
-                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .font(.pickupLabel)
                 .foregroundStyle(Ink.text)
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
                 .tint(Ink.accent)
+                .frame(minHeight: Layout.minTarget)
         }
         .padding(.horizontal, 16)
-        .frame(height: 54)
+        .padding(.vertical, 4)
+        .frame(minHeight: Layout.rowHeight)
     }
 
     private var version: String {

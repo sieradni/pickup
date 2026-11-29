@@ -4,6 +4,26 @@ struct NightRef: Identifiable, Hashable {
     let id: UUID
 }
 
+/// Every round icon button in the app, always at least the minimum target.
+struct IconButton: View {
+    var symbol: String
+    var diameter: CGFloat = Layout.minTarget
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.pickupHeadline)
+                .foregroundStyle(Ink.dim)
+                .frame(width: diameter, height: diameter)
+                .background(Ink.surface.opacity(0.55), in: Circle())
+                .overlay(Circle().stroke(Ink.line, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct SleepRing: View {
     var progress: Double
     var gradient: LinearGradient
@@ -84,7 +104,7 @@ struct NightsTimeline: View {
                 let clock = Int((anchor + hour).truncatingRemainder(dividingBy: 24))
                 context.draw(
                     Text(String(format: "%02d", clock))
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .font(.pickupMicro)
                         .foregroundStyle(Ink.faded),
                     at: CGPoint(x: gutter - 7, y: y),
                     anchor: .trailing
@@ -126,20 +146,21 @@ struct Tile: View {
     var label: String
     var tint: Color = Ink.accent
 
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.pickupCaption)
                 .foregroundStyle(tint)
             VStack(alignment: .leading, spacing: 2) {
                 Text(value)
-                    .font(.system(size: 23, weight: .semibold, design: .rounded))
+                    .font(.pickupValue)
                     .monospacedDigit()
                     .foregroundStyle(Ink.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
                 Text(label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.pickupMicro)
                     .foregroundStyle(Ink.faded)
             }
         }

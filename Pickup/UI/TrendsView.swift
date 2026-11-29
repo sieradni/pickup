@@ -4,6 +4,7 @@ struct TrendsView: View {
     @EnvironmentObject private var store: Store
     @State private var range = 30
     @State private var editing: NightRef?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let ranges = [14, 30, 90]
 
@@ -37,10 +38,10 @@ struct TrendsView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text("Trends")
-                .font(.system(size: 24, weight: .semibold, design: .rounded))
+                .font(.pickupTitle)
                 .foregroundStyle(Ink.text)
             Text(current.isEmpty ? "—" : "\(current.count) nights")
-                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .font(.pickupFootnote)
                 .foregroundStyle(Ink.dim)
         }
     }
@@ -52,10 +53,11 @@ struct TrendsView: View {
                     withAnimation(.snappy(duration: 0.18)) { range = value }
                 } label: {
                     Text(label(value))
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .font(.pickupFootnote)
                         .foregroundStyle(range == value ? Ink.bg : Ink.dim)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 34)
+                        .frame(minHeight: Layout.minTarget)
+                        .contentShape(Capsule())
                         .background {
                             if range == value {
                                 Capsule().fill(Ink.text)
@@ -83,12 +85,12 @@ struct TrendsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("NIGHTS")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.pickupMicro)
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
                 Spacer()
                 Text(current.isEmpty ? "—" : Fmt.compact(Stats.average(current)))
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .font(.pickupCaption)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
             }
@@ -98,11 +100,18 @@ struct TrendsView: View {
         .card()
     }
 
+    private var tileColumns: [GridItem] {
+        if typeSize.isAccessibilitySize {
+            return [GridItem(.flexible())]
+        }
+        return [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+    }
+
     private var tiles: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-            spacing: 10
-        ) {
+        LazyVGrid(columns: tileColumns, spacing: 10) {
             Tile(symbol: "bed.double.fill", value: Fmt.compact(Stats.average(current)), label: "average")
             Tile(
                 symbol: "moon.zzz.fill",
@@ -113,13 +122,13 @@ struct TrendsView: View {
                 symbol: "waveform.path.ecg",
                 value: regularity,
                 label: "regularity",
-                tint: Color(hex: 0x5FE3B0)
+                tint: Ink.positive
             )
             Tile(
                 symbol: "hourglass",
                 value: "\(Fmt.hours(Stats.debt(current, goalHours: store.prefs.goalHours, days: min(range, 7))))h",
                 label: "debt",
-                tint: Color(hex: 0xFF9C6B)
+                tint: Ink.warning
             )
         }
     }
@@ -134,15 +143,23 @@ struct TrendsView: View {
         if let shape = Stats.shape(current) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("STAGES")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.pickupMicro)
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
-                HStack(spacing: 0) {
-                    metric(Fmt.duration(shape.onset), caption: "onset")
-                    rule
-                    metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
-                    rule
-                    metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 12) {
+                        metric(Fmt.duration(shape.onset), caption: "onset")
+                        metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
+                        metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                    }
+                } else {
+                    HStack(spacing: 0) {
+                        metric(Fmt.duration(shape.onset), caption: "onset")
+                        rule
+                        metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
+                        rule
+                        metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -154,13 +171,13 @@ struct TrendsView: View {
     private func metric(_ value: String, caption: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(value)
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .font(.pickupValue)
                 .monospacedDigit()
                 .foregroundStyle(Ink.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(caption)
-                .font(.system(size: 11, weight: .medium))
+                .font(.pickupMicro)
                 .foregroundStyle(Ink.faded)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,17 +196,18 @@ struct TrendsView: View {
             ForEach(items) { item in
                 HStack(spacing: 12) {
                     Image(systemName: item.symbol)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.pickupFootnote)
                         .foregroundStyle(Ink.dim)
-                        .frame(width: 22)
+                        .frame(minWidth: 22, alignment: .leading)
                     Text(item.value)
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .font(.pickupHeadline)
                         .monospacedDigit()
                         .foregroundStyle(Ink.text)
                     Text(item.label)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .font(.pickupFootnote)
                         .foregroundStyle(Ink.dim)
-                    Spacer()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
