@@ -80,21 +80,17 @@ extension SleepNight {
         let bed = try container.decode(Date.self, forKey: .bedtime)
         let wak = try container.decode(Date.self, forKey: .wake)
 
-        let stageList: [Stage]
-        if let decoded = try? container.decodeIfPresent([Stage].self, forKey: .stages), let value = decoded {
-            stageList = value
-        } else {
-            stageList = []
-        }
+        let measured = try? container.decodeIfPresent(TimeInterval.self, forKey: .asleep)
+        let kind = try? container.decodeIfPresent(SleepSource.self, forKey: .source)
+        let stages = (try? container.decodeIfPresent([Stage].self, forKey: .stages)) ?? []
 
         self.init(
-            id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? nil ?? UUID(),
+            id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID(),
             bedtime: bed,
             wake: wak,
-            asleep: (try? container.decodeIfPresent(TimeInterval.self, forKey: .asleep)) ?? nil
-                ?? max(0, wak.timeIntervalSince(bed)),
-            source: (try? container.decodeIfPresent(SleepSource.self, forKey: .source)) ?? nil ?? .pickup,
-            stages: stageList
+            asleep: measured ?? max(0, wak.timeIntervalSince(bed)),
+            source: kind ?? .pickup,
+            stages: stages
         )
     }
 
