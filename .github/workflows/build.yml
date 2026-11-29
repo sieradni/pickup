@@ -71,7 +71,7 @@ jobs:
           else
             gh release create "$TAG" Pickup.ipa \
               --title "Pickup $VERSION" \
-              --notes "Unsigned build for SideStore. iOS 17 or later."
+              --notes "Ad-hoc signed build for SideStore. iOS 17 or later."
           fi
 
       - name: Sync source manifest

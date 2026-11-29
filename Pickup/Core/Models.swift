@@ -68,6 +68,47 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     var hours: Double { asleep / 3600 }
 }
 
+/// Decoding tolerates missing or unknown fields so a future release can add
+/// data without invalidating the nights already on disk.
+extension SleepNight {
+    private enum Key: String, CodingKey {
+        case id, bedtime, wake, asleep, source, stages
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        let bed = try container.decode(Date.self, forKey: .bedtime)
+        let wak = try container.decode(Date.self, forKey: .wake)
+
+        let stageList: [Stage]
+        if let decoded = try? container.decodeIfPresent([Stage].self, forKey: .stages), let value = decoded {
+            stageList = value
+        } else {
+            stageList = []
+        }
+
+        self.init(
+            id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? nil ?? UUID(),
+            bedtime: bed,
+            wake: wak,
+            asleep: (try? container.decodeIfPresent(TimeInterval.self, forKey: .asleep)) ?? nil
+                ?? max(0, wak.timeIntervalSince(bed)),
+            source: (try? container.decodeIfPresent(SleepSource.self, forKey: .source)) ?? nil ?? .pickup,
+            stages: stageList
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(bedtime, forKey: .bedtime)
+        try container.encode(wake, forKey: .wake)
+        try container.encode(asleep, forKey: .asleep)
+        try container.encode(source, forKey: .source)
+        try container.encode(stages, forKey: .stages)
+    }
+}
+
 struct Preferences: Codable, Equatable, Sendable {
     var goalHours: Double = 8
     var healthRead: Bool = true
