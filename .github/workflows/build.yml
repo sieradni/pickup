@@ -30,6 +30,16 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      - name: Check
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Pickup.xcodeproj \
+            -scheme PickupChecks \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
       - name: Build
         run: |
           set -o pipefail
@@ -73,6 +83,16 @@ jobs:
               --title "Pickup $VERSION" \
               --notes "Ad-hoc signed build for SideStore. iOS 17 or later."
           fi
+
+      - name: Verify release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LOCAL=$(stat -f%z Pickup.ipa)
+          REMOTE=$(gh release view "v$VERSION" --json assets --jq '.assets[] | select(.name == "Pickup.ipa") | .size')
+          test "$LOCAL" = "$REMOTE" || { echo "asset is $REMOTE bytes, build is $LOCAL"; exit 1; }
+          echo "asset matches the build at $LOCAL bytes"
 
       - name: Sync source manifest
         run: |

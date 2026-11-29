@@ -88,9 +88,10 @@ enum Stats {
 
     /// Sleep Regularity Index (Phillips et al. 2017): of the 5-minute epochs in
     /// the window, how often the sleep/wake state matches the same clock time
-    /// 24 hours earlier. 100 is an identical day, 0 is chance, and negative
-    /// means you slept at opposite times. Unlike a bedtime deviation it does
-    /// not assume a night shape, so split and shifted schedules still score.
+    /// 24 hours earlier. 100 is an identical day and 0 is chance; below chance
+    /// would read as nonsense on screen, so the result is clamped at zero.
+    /// Unlike a bedtime deviation it does not assume a night shape, so split
+    /// and shifted schedules still score.
     static func sri(_ nights: [SleepNight], days span: Int = 14, now: Date = Date()) -> Double? {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
@@ -122,7 +123,7 @@ enum Stats {
             if asleep[index] == asleep[index + perDay] { matches += 1 }
         }
         guard pairs >= perDay else { return nil }
-        return 2 * Double(matches) / Double(pairs) * 100 - 100
+        return max(0, 2 * Double(matches) / Double(pairs) * 100 - 100)
     }
 
     private static func mark(_ flags: inout [Bool], _ total: Int, _ first: Date, _ start: Date, _ end: Date, _ value: Bool) {

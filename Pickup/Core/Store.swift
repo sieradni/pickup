@@ -76,7 +76,7 @@ final class Store: ObservableObject {
         if prefs.motionRead {
             await importMotion()
         }
-        PickupTask.schedule(at: nextProbe(from: now))
+        PickupTask.schedule(at: Probe.next(from: now, nights: nights))
     }
 
     func tick(_ date: Date) {
@@ -87,7 +87,7 @@ final class Store: ObservableObject {
         load()
         tracking.lastActive = Date()
         saveTracking()
-        PickupTask.schedule(at: nextProbe(from: Date()))
+        PickupTask.schedule(at: Probe.next(from: Date(), nights: nights))
     }
 
     /// Called by the background probe: the phone is unlocked, so this is a pickup.
@@ -286,7 +286,7 @@ final class Store: ObservableObject {
 
     private func insert(_ night: SleepNight) async {
         let existing = nights.first { Calendar.current.isDate($0.day, inSameDayAs: night.day) }
-        let merged = existing.map { Self.merge($0, night) } ?? night
+        let merged = existing.map { SleepMerge.merge($0, night) } ?? night
 
         if let existing, let index = nights.firstIndex(where: { $0.id == existing.id }) {
             nights[index] = merged
@@ -298,43 +298,6 @@ final class Store: ObservableObject {
         if merged.source != .health, prefs.healthWrite, await ensureAccess() {
             try? await client.write(merged)
         }
-    }
-
-    /// Health knows the stages and the real window; pickup knows when you got up.
-    static func merge(_ a: SleepNight, _ b: SleepNight) -> SleepNight {
-        if a.source == .health, b.source == .health {
-            return a.asleep >= b.asleep ? a : b
-        }
-        if a.source != .health, b.source != .health {
-            // A marked night is what the user said; inferred nights never win.
-            if a.source == .manual, b.source != .manual { return a }
-            if b.source == .manual, a.source != .manual { return b }
-            return a.window >= b.window ? a : b
-        }
-
-        let health = a.source == .health ? a : b
-        let pickup = a.source == .health ? b : a
-
-        var bedtime = min(health.bedtime, pickup.bedtime)
-        if health.bedtime.timeIntervalSince(bedtime) > 2 * 3600 {
-            bedtime = health.bedtime
-        }
-
-        var wake = health.wake
-        let delta = pickup.wake.timeIntervalSince(health.wake)
-        if delta >= -1800, delta <= 3 * 3600 {
-            wake = max(health.wake, pickup.wake)
-        }
-
-        let asleep = min(health.asleep, wake.timeIntervalSince(bedtime))
-        return SleepNight(
-            id: health.id,
-            bedtime: bedtime,
-            wake: wake,
-            asleep: max(0, asleep),
-            source: .health,
-            stages: health.stages
-        )
     }
 
     // MARK: - Health
@@ -375,7 +338,7 @@ final class Store: ObservableObject {
                 stages: item.stages
             )
             if let index = nights.firstIndex(where: { Calendar.current.isDate($0.day, inSameDayAs: night.day) }) {
-                nights[index] = Self.merge(nights[index], night)
+                nights[index] = SleepMerge.merge(nights[index], night)
             } else {
                 nights.append(night)
             }
@@ -419,7 +382,7 @@ final class Store: ObservableObject {
         for rest in rests {
             guard !overlapsLive(rest), let night = motionNight(rest) else { continue }
             if let index = nights.firstIndex(where: { Calendar.current.isDate($0.day, inSameDayAs: night.day) }) {
-                let merged = Self.merge(nights[index], night)
+                let merged = SleepMerge.merge(nights[index], night)
                 guard merged != nights[index] else { continue }
                 nights[index] = merged
             } else {
@@ -446,34 +409,6 @@ final class Store: ObservableObject {
         guard started >= 20 || started <= 3 else { return nil }
         guard ended >= 4, ended <= 15 else { return nil }
         return SleepNight(bedtime: rest.start, wake: rest.end, source: .pickup)
-    }
-
-    /// Aim the background probe at the wake time this pattern has been showing.
-    private func nextProbe(from date: Date) -> Date {
-        let calendar = Calendar.current
-        guard let typical = Stats.typicalWake(nights) else {
-            return date.addingTimeInterval(4 * 3600)
-        }
-        let parts = calendar.dateComponents([.hour, .minute], from: typical)
-        var target: Date?
-        for offset in 0...1 {
-            guard
-                let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)),
-                let wake = calendar.date(
-                    bySettingHour: parts.hour ?? 7,
-                    minute: parts.minute ?? 0,
-                    second: 0,
-                    of: day
-                )
-            else { continue }
-            let at = wake.addingTimeInterval(-20 * 60)
-            if at.timeIntervalSince(date) > 40 * 60 {
-                target = at
-                break
-            }
-        }
-        let base = target ?? date.addingTimeInterval(4 * 3600)
-        return min(base, date.addingTimeInterval(24 * 3600))
     }
 
     // MARK: - Persistence

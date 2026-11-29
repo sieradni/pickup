@@ -1,4 +1,5 @@
 import BackgroundTasks
+import Foundation
 
 /// Records the first time the phone is picked up after a night, even when the
 /// app is not on screen. iOS runs the probe opportunistically after unlock.
@@ -10,7 +11,7 @@ enum PickupTask {
             let date = Date()
             Task { @MainActor in
                 let recorded = Store.shared.recordProbe(date)
-                schedule(at: date.addingTimeInterval(recorded ? 6 * 3600 : 45 * 60))
+                schedule(at: Probe.after(date, recorded: recorded))
             }
             task.setTaskCompleted(success: true)
         }

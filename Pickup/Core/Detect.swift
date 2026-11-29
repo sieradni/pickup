@@ -1,0 +1,90 @@
+import Foundation
+
+/// Resolves two recorded nights for the same day into one.
+enum SleepMerge {
+    /// Health knows the stages and the real window; pickup knows when you got up.
+    /// A night you marked by hand is never overruled by an inferred one.
+    static func merge(_ a: SleepNight, _ b: SleepNight) -> SleepNight {
+        if a.source == .health, b.source == .health {
+            return a.asleep >= b.asleep ? a : b
+        }
+        if a.source != .health, b.source != .health {
+            if a.source == .manual, b.source != .manual { return a }
+            if b.source == .manual, a.source != .manual { return b }
+            return a.window >= b.window ? a : b
+        }
+
+        let health = a.source == .health ? a : b
+        let pickup = a.source == .health ? b : a
+
+        var bedtime = min(health.bedtime, pickup.bedtime)
+        if health.bedtime.timeIntervalSince(bedtime) > 2 * 3600 {
+            bedtime = health.bedtime
+        }
+
+        var wake = health.wake
+        let delta = pickup.wake.timeIntervalSince(health.wake)
+        if delta >= -1800, delta <= 3 * 3600 {
+            wake = max(health.wake, pickup.wake)
+        }
+
+        let asleep = min(health.asleep, wake.timeIntervalSince(bedtime))
+        return SleepNight(
+            id: health.id,
+            bedtime: bedtime,
+            wake: wake,
+            asleep: max(0, asleep),
+            source: .health,
+            stages: health.stages
+        )
+    }
+}
+
+/// When the background probe should next look for a wake.
+enum Probe {
+    /// Aim slightly before the usual wake, so the probe lands on the pickup.
+    static let lead: TimeInterval = 20 * 60
+    /// No history yet: the fixed guess.
+    static let fallback: TimeInterval = 4 * 3600
+    /// The probe ran but the night was not over: try again soon.
+    static let retry: TimeInterval = 45 * 60
+    /// The night was closed: aim at the following one.
+    static let settle: TimeInterval = 6 * 3600
+    /// Never schedule further out than a day.
+    static let horizon: TimeInterval = 24 * 3600
+    /// A target this close is the present, not the next wake.
+    static let imminent: TimeInterval = 60
+
+    /// The wake time this pattern keeps returning to, minus the lead. A target
+    /// already in the past rolls to the next occurrence rather than firing now.
+    static func next(from date: Date, nights: [SleepNight], calendar: Calendar = .current) -> Date {
+        guard let typical = Stats.typicalWake(nights) else {
+            return date.addingTimeInterval(fallback)
+        }
+        let parts = calendar.dateComponents([.hour, .minute], from: typical)
+        var target: Date?
+        for offset in 0...1 {
+            guard
+                let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date)),
+                let wake = calendar.date(
+                    bySettingHour: parts.hour ?? 7,
+                    minute: parts.minute ?? 0,
+                    second: 0,
+                    of: day
+                )
+            else { continue }
+            let at = wake.addingTimeInterval(-lead)
+            if at.timeIntervalSince(date) > imminent {
+                target = at
+                break
+            }
+        }
+        let base = target ?? date.addingTimeInterval(fallback)
+        return min(base, date.addingTimeInterval(horizon))
+    }
+
+    /// A probe that arrived too early is retried soon instead of waiting a day.
+    static func after(_ date: Date, recorded: Bool) -> Date {
+        date.addingTimeInterval(recorded ? settle : retry)
+    }
+}
