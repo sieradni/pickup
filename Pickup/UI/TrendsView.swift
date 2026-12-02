@@ -94,7 +94,14 @@ struct TrendsView: View {
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
             }
-            NightsTimeline(nights: current, goal: store.prefs.goalHours)
+            NightsTimeline(
+                nights: current,
+                goal: store.prefs.goalHours,
+                span: range,
+                now: store.now
+            ) { night in
+                editing = NightRef(id: night.id)
+            }
         }
         .padding(16)
         .card()
@@ -130,7 +137,19 @@ struct TrendsView: View {
                 label: "debt",
                 tint: Ink.warning
             )
+            Tile(symbol: "checkmark.circle", value: coverage, label: "logged")
+            Tile(symbol: "speedometer", value: efficiency, label: "efficiency")
         }
+    }
+
+    private var coverage: String {
+        guard let value = Stats.coverage(current, days: range, now: store.now) else { return "—" }
+        return "\(Int((value * 100).rounded()))%"
+    }
+
+    private var efficiency: String {
+        guard let value = Stats.efficiency(current) else { return "—" }
+        return "\(Int((value * 100).rounded()))%"
     }
 
     private var regularity: String {

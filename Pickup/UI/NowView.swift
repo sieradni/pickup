@@ -4,6 +4,7 @@ struct NowView: View {
     @EnvironmentObject private var store: Store
     @State private var showSettings = false
     @State private var editing: NightRef?
+    @State private var creating = false
     @State private var pulse = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 52
@@ -31,6 +32,9 @@ struct NowView: View {
         }
         .sheet(item: $editing) { ref in
             NightSheet(nightID: ref.id).environmentObject(store)
+        }
+        .sheet(isPresented: $creating) {
+            NightSheet(nightID: nil, day: store.now).environmentObject(store)
         }
     }
 
@@ -170,6 +174,10 @@ struct NowView: View {
             if let last = store.lastNight, !store.sleeping {
                 IconButton(symbol: "slider.horizontal.3", diameter: 56) {
                     editing = NightRef(id: last.id)
+                }
+            } else if !store.sleeping {
+                IconButton(symbol: "plus", diameter: 56) {
+                    creating = true
                 }
             }
         }

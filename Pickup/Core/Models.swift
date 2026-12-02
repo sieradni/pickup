@@ -37,6 +37,7 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     var asleep: TimeInterval
     var source: SleepSource
     var stages: [Stage]
+    var note: String
 
     init(
         id: UUID = UUID(),
@@ -44,7 +45,8 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
         wake: Date,
         asleep: TimeInterval? = nil,
         source: SleepSource,
-        stages: [Stage] = []
+        stages: [Stage] = [],
+        note: String = ""
     ) {
         self.id = id
         self.bedtime = bedtime
@@ -52,6 +54,7 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
         self.asleep = asleep ?? max(0, wake.timeIntervalSince(bedtime))
         self.source = source
         self.stages = stages
+        self.note = note
     }
 
     /// Calendar day the night is filed under: the day you woke up.
@@ -72,7 +75,7 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
 /// data without invalidating the nights already on disk.
 extension SleepNight {
     private enum Key: String, CodingKey {
-        case id, bedtime, wake, asleep, source, stages
+        case id, bedtime, wake, asleep, source, stages, note
     }
 
     init(from decoder: Decoder) throws {
@@ -83,6 +86,7 @@ extension SleepNight {
         let measured = try? container.decodeIfPresent(TimeInterval.self, forKey: .asleep)
         let kind = try? container.decodeIfPresent(SleepSource.self, forKey: .source)
         let stages = (try? container.decodeIfPresent([Stage].self, forKey: .stages)) ?? []
+        let note = (try? container.decodeIfPresent(String.self, forKey: .note)) ?? ""
 
         self.init(
             id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID(),
@@ -90,7 +94,8 @@ extension SleepNight {
             wake: wak,
             asleep: measured ?? max(0, wak.timeIntervalSince(bed)),
             source: kind ?? .pickup,
-            stages: stages
+            stages: stages,
+            note: note
         )
     }
 
@@ -102,6 +107,7 @@ extension SleepNight {
         try container.encode(asleep, forKey: .asleep)
         try container.encode(source, forKey: .source)
         try container.encode(stages, forKey: .stages)
+        try container.encode(note, forKey: .note)
     }
 }
 

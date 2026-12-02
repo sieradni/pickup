@@ -79,58 +79,93 @@ struct NightStrip: View {
     }
 }
 
+/// One slot per day rather than per night, so a day with nothing on it reads
+/// as a gap instead of closing ranks with its neighbours.
 struct NightsTimeline: View {
     var nights: [SleepNight]
     var goal: Double
+    var span: Int = 30
+    var now: Date = Date()
+    var onSelect: ((SleepNight) -> Void)? = nil
 
     private let anchor: Double = 18
-    private let span: Double = 18
+    private let hours: Double = 18
+    private let gutter: CGFloat = 30
 
     var body: some View {
-        Canvas { context, size in
-            let gutter: CGFloat = 30
-            let ordered = Array(nights.prefix(90).reversed())
-            let width = max(1, size.width - gutter)
-            let slot = width / CGFloat(max(ordered.count, 1))
-            let barWidth = max(2.5, min(9, slot * 0.68))
-
-            for hour in stride(from: 0.0, through: span, by: 3.0) {
-                let y = size.height * CGFloat(hour / span)
-                var line = Path()
-                line.move(to: CGPoint(x: gutter, y: y))
-                line.addLine(to: CGPoint(x: size.width, y: y))
-                context.stroke(line, with: .color(Ink.line), lineWidth: 1)
-
-                let clock = Int((anchor + hour).truncatingRemainder(dividingBy: 24))
-                context.draw(
-                    Text(String(format: "%02d", clock))
-                        .font(.pickupMicro)
-                        .foregroundStyle(Ink.faded),
-                    at: CGPoint(x: gutter - 7, y: y),
-                    anchor: .trailing
-                )
+        let days = Stats.days(span, now: now)
+        GeometryReader { geo in
+            Canvas { context, size in
+                draw(&context, size: size, days: days)
             }
-
-            for (index, night) in ordered.enumerated() {
-                let x = gutter + slot * (CGFloat(index) + 0.5)
-                let start = Stats.minuteOfNight(night.bedtime) / 60
-                let from = min(max(0, start), span - 0.2)
-                let to = min(span, from + max(0.25, night.window / 3600))
-                let top = size.height * CGFloat(from / span)
-                let bottom = size.height * CGFloat(to / span)
-                let rect = CGRect(
-                    x: x - barWidth / 2,
-                    y: top,
-                    width: barWidth,
-                    height: max(3, bottom - top)
-                )
-                context.fill(
-                    Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                    with: .color(tint(night))
-                )
-            }
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard let onSelect else { return }
+                        let width = max(1, geo.size.width - gutter)
+                        let slot = width / CGFloat(max(days.count, 1))
+                        let index = Int((value.location.x - gutter) / slot)
+                        guard index >= 0, index < days.count else { return }
+                        guard let selected = self.night(on: days[index]) else { return }
+                        onSelect(selected)
+                    }
+            )
         }
         .frame(height: 208)
+    }
+
+    private func night(on day: Date) -> SleepNight? {
+        nights.first { Calendar.current.isDate($0.day, inSameDayAs: day) }
+    }
+
+    private func draw(_ context: inout GraphicsContext, size: CGSize, days: [Date]) {
+        let width = max(1, size.width - gutter)
+        let slot = width / CGFloat(max(days.count, 1))
+        let barWidth = max(2.5, min(9, slot * 0.68))
+
+        for hour in stride(from: 0.0, through: hours, by: 3.0) {
+            let y = size.height * CGFloat(hour / hours)
+            var line = Path()
+            line.move(to: CGPoint(x: gutter, y: y))
+            line.addLine(to: CGPoint(x: size.width, y: y))
+            context.stroke(line, with: .color(Ink.line), lineWidth: 1)
+
+            let clock = Int((anchor + hour).truncatingRemainder(dividingBy: 24))
+            context.draw(
+                Text(String(format: "%02d", clock))
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded),
+                at: CGPoint(x: gutter - 7, y: y),
+                anchor: .trailing
+            )
+        }
+
+        for (index, day) in days.enumerated() {
+            let x = gutter + slot * (CGFloat(index) + 0.5)
+            guard let entry = self.night(on: day) else {
+                var tick = Path()
+                tick.move(to: CGPoint(x: x, y: size.height * 0.46))
+                tick.addLine(to: CGPoint(x: x, y: size.height * 0.54))
+                context.stroke(tick, with: .color(Ink.faded.opacity(0.4)), lineWidth: 1.5)
+                continue
+            }
+            let start = Stats.minuteOfNight(entry.bedtime) / 60
+            let from = min(max(0, start), hours - 0.2)
+            let to = min(hours, from + max(0.25, entry.window / 3600))
+            let top = size.height * CGFloat(from / hours)
+            let bottom = size.height * CGFloat(to / hours)
+            let rect = CGRect(
+                x: x - barWidth / 2,
+                y: top,
+                width: barWidth,
+                height: max(3, bottom - top)
+            )
+            context.fill(
+                Path(roundedRect: rect, cornerRadius: barWidth / 2),
+                with: .color(tint(entry))
+            )
+        }
     }
 
     private func tint(_ night: SleepNight) -> Color {

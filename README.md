@@ -41,7 +41,9 @@ one stops launching after 7 days unless SideStore refreshes it.
 A night is only counted when the phone went down at night and came back after at
 least three hours. A night you marked is never overruled by an inferred one.
 Motion history is read each launch, since iOS keeps seven days of it. Anything
-the app gets wrong is two taps from correct.
+the app gets wrong is two taps from correct, and a night can be typed in by
+hand from Log: the + button, or any day shown as having no night, opens the
+editor for bed, wake, time asleep and a note.
 
 The regularity figure is the Sleep Regularity Index: the chance that any
 5-minute window 24 hours apart holds the same sleep/wake state. It rides out

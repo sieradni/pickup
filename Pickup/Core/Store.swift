@@ -8,6 +8,13 @@ enum HealthState: String, Sendable {
     case unavailable
 }
 
+/// What happened to a night that was typed in.
+enum SaveOutcome: Equatable {
+    case saved
+    case conflict(day: Date)
+    case invalid(DraftIssue)
+}
+
 /// Owns every night on the device and decides how a night is measured:
 /// a marked bedtime, the gap between two pickups, or Health when it knows better.
 @MainActor
@@ -180,78 +187,103 @@ final class Store: ObservableObject {
 
     // MARK: - Editing
 
-    func update(_ night: SleepNight) {
-        guard let index = nights.firstIndex(where: { $0.id == night.id }) else { return }
-        nights[index] = night
+    /// The one write path for a night that was typed in or corrected. A night
+    /// already on the same day is a conflict unless the caller has confirmed
+    /// replacing it, so a manual entry never silently swallows a detected night.
+    @discardableResult
+    func save(_ draft: NightDraft, replacingSameDay: Bool = false) -> SaveOutcome {
+        load()
+        if let issue = draft.validate(in: nights) {
+            if issue != .dayTaken { return .invalid(issue) }
+            guard replacingSameDay else { return .conflict(day: draft.day) }
+        }
+
+        let day = draft.day
+        let existing = draft.id.flatMap { night($0) }
+        var night = draft.night(existing: existing)
+
+        // A corrected night becomes the app's own record, so neither detection
+        // nor Health can overrule what was typed in.
+        if let existing {
+            let corrected = existing.bedtime != night.bedtime
+                || existing.wake != night.wake
+                || abs(existing.asleep - night.asleep) >= 60
+            if corrected { night.source = .manual }
+        }
+
+        if let occupant = nights.first(where: {
+            $0.id != night.id && Calendar.current.isDate($0.day, inSameDayAs: day)
+        }) {
+            guard replacingSameDay else { return .conflict(day: day) }
+            delete(occupant.id)
+        }
+
+        if let index = nights.firstIndex(where: { $0.id == night.id }) {
+            nights[index] = night
+        } else {
+            nights.append(night)
+        }
         saveNights()
-        syncEdited(night)
+
+        if existing != nil {
+            syncEdited(night)
+        } else {
+            writeToHealth(night)
+        }
+        return .saved
     }
 
-    func delete(_ id: UUID) {
-        let source = nights.first { $0.id == id }?.source
-        nights.removeAll { $0.id == id }
+    @discardableResult
+    func add(_ draft: NightDraft) -> SaveOutcome {
+        save(draft)
+    }
+
+    @discardableResult
+    func replace(day: Date, with draft: NightDraft) -> SaveOutcome {
+        save(draft, replacingSameDay: true)
+    }
+
+    /// Wake days in the last `back` days with no night on them, newest first.
+    func missingDays(back: Int = 30, calendar: Calendar = .current) -> [Date] {
+        let today = calendar.startOfDay(for: Date())
+        let covered = Set(nights.map { calendar.startOfDay(for: $0.day) })
+        return (0..<max(0, back)).compactMap { offset -> Date? in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
+            return covered.contains(day) ? nil : day
+        }
+    }
+
+    /// Removes a night and hands it back, so the caller can offer an undo.
+    @discardableResult
+    func delete(_ id: UUID) -> SleepNight? {
+        guard let index = nights.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = nights[index]
+        nights.remove(at: index)
         saveNights()
-        syncDeleted(id, source: source)
+        syncDeleted(id, source: removed.source)
+        return removed
+    }
+
+    func restore(_ night: SleepNight) {
+        load()
+        guard self.night(night.id) == nil else { return }
+        nights.append(night)
+        saveNights()
+        writeToHealth(night)
     }
 
     func setBedtime(_ id: UUID, to time: Date) {
         guard let night = night(id) else { return }
-        let calendar = Calendar.current
-        let parts = calendar.dateComponents([.hour, .minute], from: time)
-        let day = calendar.startOfDay(for: night.wake)
-        var resolved: Date?
-        for offset in [-1, 0, -2, 1] {
-            guard
-                let base = calendar.date(byAdding: .day, value: offset, to: day),
-                let candidate = calendar.date(
-                    bySettingHour: parts.hour ?? 0,
-                    minute: parts.minute ?? 0,
-                    second: 0,
-                    of: base
-                )
-            else { continue }
-            let window = night.wake.timeIntervalSince(candidate)
-            if window >= 3600, window <= 16 * 3600 {
-                resolved = candidate
-                break
-            }
-        }
-        guard let bedtime = resolved else { return }
-        var updated = night
-        let filledWindow = abs(night.asleep - night.window) < 120
-        updated.bedtime = bedtime
-        updated.asleep = filledWindow ? updated.window : min(night.asleep, updated.window)
-        update(updated)
+        var draft = NightDraft(night: night)
+        draft.setBed(time)
+        save(draft)
     }
 
     func setWake(_ id: UUID, to time: Date) {
         guard let night = night(id) else { return }
-        let calendar = Calendar.current
-        let parts = calendar.dateComponents([.hour, .minute], from: time)
-        let day = calendar.startOfDay(for: night.wake)
-        var resolved: Date?
-        for offset in [0, 1, -1, 2] {
-            guard
-                let base = calendar.date(byAdding: .day, value: offset, to: day),
-                let candidate = calendar.date(
-                    bySettingHour: parts.hour ?? 0,
-                    minute: parts.minute ?? 0,
-                    second: 0,
-                    of: base
-                )
-            else { continue }
-            let window = candidate.timeIntervalSince(night.bedtime)
-            if window >= 3600, window <= 16 * 3600 {
-                resolved = candidate
-                break
-            }
-        }
-        guard let wake = resolved else { return }
-        var updated = night
-        let filledWindow = abs(night.asleep - night.window) < 120
-        updated.wake = wake
-        updated.asleep = filledWindow ? updated.window : min(night.asleep, updated.window)
-        update(updated)
+        var draft = NightDraft(night: night)
+        draft.setWake(time)
+        save(draft)
     }
 
     func setGoal(_ hours: Double) {

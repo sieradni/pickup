@@ -143,6 +143,35 @@ enum Stats {
         for index in from..<to { flags[index] = value }
     }
 
+    /// The trailing wake days, oldest first.
+    static func days(_ span: Int, now: Date = Date()) -> [Date] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        return (0..<max(0, span)).reversed().compactMap { offset in
+            calendar.date(byAdding: .day, value: -offset, to: today)
+        }
+    }
+
+    /// Share of the trailing days that carry a night at all, so a gap left by a
+    /// missing manual entry reads as missing rather than as a short night.
+    static func coverage(_ nights: [SleepNight], days span: Int, now: Date = Date()) -> Double? {
+        let window = days(span, now: now)
+        guard !window.isEmpty else { return nil }
+        let calendar = Calendar.current
+        let recorded = Set(nights.map { calendar.startOfDay(for: $0.day) })
+        let hits = window.reduce(0) { $0 + (recorded.contains(calendar.startOfDay(for: $1)) ? 1 : 0) }
+        return Double(hits) / Double(window.count)
+    }
+
+    /// Time asleep over time in bed, which only differs from 100% when a night
+    /// had its window and its sleep entered separately.
+    static func efficiency(_ nights: [SleepNight]) -> Double? {
+        let window = nights.reduce(0.0) { $0 + $1.window }
+        guard window > 0 else { return nil }
+        let asleep = nights.reduce(0.0) { $0 + $1.asleep }
+        return min(1, max(0, asleep / window))
+    }
+
     static func debt(_ nights: [SleepNight], goalHours: Double, days: Int) -> TimeInterval {
         let recent = Array(nights.prefix(days))
         guard !recent.isEmpty else { return 0 }
