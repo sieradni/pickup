@@ -200,35 +200,35 @@ final class Store: ObservableObject {
 
         let day = draft.day
         let existing = draft.id.flatMap { night($0) }
-        var night = draft.night(existing: existing)
+        var entry = draft.night(existing: existing)
 
         // A corrected night becomes the app's own record, so neither detection
         // nor Health can overrule what was typed in.
         if let existing {
-            let corrected = existing.bedtime != night.bedtime
-                || existing.wake != night.wake
-                || abs(existing.asleep - night.asleep) >= 60
-            if corrected { night.source = .manual }
+            let corrected = existing.bedtime != entry.bedtime
+                || existing.wake != entry.wake
+                || abs(existing.asleep - entry.asleep) >= 60
+            if corrected { entry.source = .manual }
         }
 
         if let occupant = nights.first(where: {
-            $0.id != night.id && Calendar.current.isDate($0.day, inSameDayAs: day)
+            $0.id != entry.id && Calendar.current.isDate($0.day, inSameDayAs: day)
         }) {
             guard replacingSameDay else { return .conflict(day: day) }
             delete(occupant.id)
         }
 
-        if let index = nights.firstIndex(where: { $0.id == night.id }) {
-            nights[index] = night
+        if let index = nights.firstIndex(where: { $0.id == entry.id }) {
+            nights[index] = entry
         } else {
-            nights.append(night)
+            nights.append(entry)
         }
         saveNights()
 
         if existing != nil {
-            syncEdited(night)
+            syncEdited(entry)
         } else {
-            writeToHealth(night)
+            writeToHealth(entry)
         }
         return .saved
     }
@@ -273,15 +273,15 @@ final class Store: ObservableObject {
     }
 
     func setBedtime(_ id: UUID, to time: Date) {
-        guard let night = night(id) else { return }
-        var draft = NightDraft(night: night)
+        guard let found = night(id) else { return }
+        var draft = NightDraft(night: found)
         draft.setBed(time)
         save(draft)
     }
 
     func setWake(_ id: UUID, to time: Date) {
-        guard let night = night(id) else { return }
-        var draft = NightDraft(night: night)
+        guard let found = night(id) else { return }
+        var draft = NightDraft(night: found)
         draft.setWake(time)
         save(draft)
     }
