@@ -30,13 +30,25 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      - name: Simulator
+        run: |
+          set -euo pipefail
+          if ! xcrun simctl list devices available | grep -q "iPhone"; then
+            echo "no iOS simulator runtime on this image; downloading one"
+            xcodebuild -downloadPlatform iOS
+          fi
+          UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')
+          test -n "$UDID" || { echo "no iPhone simulator available"; xcrun simctl list runtimes; exit 1; }
+          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
+          echo "using simulator $UDID"
+
       - name: Check
         run: |
           set -o pipefail
           xcodebuild test \
             -project Pickup.xcodeproj \
             -scheme PickupChecks \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Design guard
