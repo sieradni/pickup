@@ -39,11 +39,21 @@ final class EditingChecks: XCTestCase {
         XCTAssertNil(blank.validate(in: [], now: at(0, 3, 20)))
     }
 
-    func testBlankLateInTheEveningStaysWithinANight() {
+    func testBlankForADayThatIsOverIsAWholeNight() {
         let blank = NightDraft.blank(for: at(0, 0), now: at(0, 22, 30))
-        XCTAssertEqual(blank.wake, at(0, 22, 30))
+        XCTAssertEqual(blank.bedtime, at(-1, 23))
+        XCTAssertEqual(blank.wake, at(0, 7))
         XCTAssertLessThanOrEqual(blank.window, NightDraft.longest)
         XCTAssertNil(blank.validate(in: [], now: at(0, 22, 30)))
+    }
+
+    func testBlankNeverSeedsMoreThanOneNight() {
+        // A wake still ahead is clamped to now's clock time on the chosen day,
+        // which can leave the default 23:00 bedtime nearly a day back.
+        let blank = NightDraft.blank(for: at(1, 0), now: at(0, 22, 30))
+        XCTAssertEqual(blank.window, NightDraft.seeded, accuracy: 1)
+        XCTAssertEqual(blank.bedtime, blank.wake.addingTimeInterval(-NightDraft.seeded))
+        XCTAssertLessThanOrEqual(blank.window, NightDraft.longest)
     }
 
     // MARK: - Window and sleep
