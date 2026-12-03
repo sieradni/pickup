@@ -94,7 +94,7 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(store.session(napOne.id)?.asleep ?? 0, 40 * 60, accuracy: 1)
         XCTAssertEqual(store.session(napTwo.id)?.asleep ?? 0, 45 * 60, accuracy: 1)
         XCTAssertEqual(store.session(napTwo.id)?.bedtime, napTwo.bedtime)
-        let correctedTotal: TimeInterval = 8 * 3600 + 40 * 60 + 45 * 60
+        let correctedTotal: TimeInterval = 33_900
         XCTAssertEqual(store.sleepDay(day)?.asleep ?? 0, correctedTotal, accuracy: 1)
 
         // The correction is on disk, and deleting one nap keeps the rest.
@@ -104,7 +104,7 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(relaunched.sessions.count, 2)
         XCTAssertNotNil(relaunched.session(napOne.id))
         XCTAssertNil(relaunched.session(napTwo.id))
-        let keptTotal: TimeInterval = 8 * 3600 + 40 * 60
+        let keptTotal: TimeInterval = 31_200
         XCTAssertEqual(relaunched.sleepDay(day)?.asleep ?? 0, keptTotal, accuracy: 1)
         XCTAssertEqual(open().sessions.count, 2)
     }
@@ -159,7 +159,7 @@ final class StoreChecks: XCTestCase {
         let night = SleepSession(bedtime: at(-2, 23), wake: at(-1, 7), source: .manual)
         let napOne = SleepSession(bedtime: at(-1, 13), wake: at(-1, 13, 30), source: .manual)
         let napTwo = SleepSession(bedtime: at(-1, 16), wake: at(-1, 16, 45), source: .pickup)
-        let total = 8 * 3600 + 30 * 60 + 45 * 60
+        let total: TimeInterval = 33_300
 
         guard let only = SleepDays.on(day, in: [napTwo, napOne, night]) else {
             return XCTFail("three sessions on one day did not form a day")
