@@ -145,7 +145,9 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(third.sessions.count, 2, "loading again duplicated a session")
         XCTAssertEqual(third.sessions.filter { $0.bedtime == bedtime }.count, 1)
 
-        // A refresh after the finish has nothing left to close.
+        // A refresh after the finish has nothing left to close. Motion is off
+        // so the check does not wait on a device query.
+        await third.setMotionRead(false)
         third.noteBackground()
         await third.refresh()
         XCTAssertFalse(third.sleeping)
