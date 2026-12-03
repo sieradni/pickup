@@ -94,11 +94,8 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(store.session(napOne.id)?.asleep ?? 0, 40 * 60, accuracy: 1)
         XCTAssertEqual(store.session(napTwo.id)?.asleep ?? 0, 45 * 60, accuracy: 1)
         XCTAssertEqual(store.session(napTwo.id)?.bedtime, napTwo.bedtime)
-        XCTAssertEqual(
-            store.sleepDay(day)?.asleep ?? 0,
-            8 * 3600 + 40 * 60 + 45 * 60,
-            accuracy: 1
-        )
+        let correctedTotal: TimeInterval = 8 * 3600 + 40 * 60 + 45 * 60
+        XCTAssertEqual(store.sleepDay(day)?.asleep ?? 0, correctedTotal, accuracy: 1)
 
         // The correction is on disk, and deleting one nap keeps the rest.
         let relaunched = open()
@@ -107,7 +104,8 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(relaunched.sessions.count, 2)
         XCTAssertNotNil(relaunched.session(napOne.id))
         XCTAssertNil(relaunched.session(napTwo.id))
-        XCTAssertEqual(relaunched.sleepDay(day)?.asleep ?? 0, 8 * 3600 + 40 * 60, accuracy: 1)
+        let keptTotal: TimeInterval = 8 * 3600 + 40 * 60
+        XCTAssertEqual(relaunched.sleepDay(day)?.asleep ?? 0, keptTotal, accuracy: 1)
         XCTAssertEqual(open().sessions.count, 2)
     }
 
@@ -173,7 +171,7 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(only.mainNight?.id, night.id)
         XCTAssertEqual(only.mainNight?.kind, .night)
         XCTAssertEqual(only.asleep, total, accuracy: 1)
-        XCTAssertEqual(only.window, only.sessions.reduce(0) { $0 + $1.window }, accuracy: 1)
+        XCTAssertEqual(only.window, only.sessions.reduce(TimeInterval(0)) { $0 + $1.window }, accuracy: 1)
         XCTAssertEqual(only.hours, only.asleep / 3600, accuracy: 0.001)
     }
 }
