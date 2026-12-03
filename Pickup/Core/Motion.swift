@@ -10,7 +10,7 @@ enum MotionState: String, Sendable {
 
 /// Phone-at-rest detection from the device's own motion history.
 ///
-/// iOS keeps seven days of activity, so every launch can backfill nights the
+/// iOS keeps seven days of activity, so every launch can backfill sessions the
 /// app never saw and never has to guess from app usage alone. The rules that
 /// turn samples into rests live in `RestRuns`, away from Core Motion.
 final class MotionClient {

@@ -31,8 +31,12 @@ struct TrendsView: View {
         }
     }
 
-    private var current: [SleepNight] {
-        Stats.window(store.nights, days: range, now: store.now)
+    private var current: [SleepSession] {
+        Stats.window(store.sessions, days: range, now: store.now)
+    }
+
+    private var nights: [SleepSession] {
+        Stats.nightSessions(current)
     }
 
     private var header: some View {
@@ -40,7 +44,7 @@ struct TrendsView: View {
             Text("Trends")
                 .font(.pickupTitle)
                 .foregroundStyle(Ink.text)
-            Text(current.isEmpty ? "—" : "\(current.count) nights")
+            Text(current.isEmpty ? "—" : "\(nights.count) nights · \(current.count - nights.count) naps")
                 .font(.pickupFootnote)
                 .foregroundStyle(Ink.dim)
         }
@@ -84,23 +88,23 @@ struct TrendsView: View {
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("NIGHTS")
+                Text("SLEEP")
                     .font(.pickupMicro)
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
                 Spacer()
-                Text(current.isEmpty ? "—" : Fmt.compact(Stats.average(current)))
+                Text(current.isEmpty ? "—" : Fmt.compact(Stats.dailyAverage(current, days: range, now: store.now)))
                     .font(.pickupCaption)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
             }
             NightsTimeline(
-                nights: current,
+                sessions: current,
                 goal: store.prefs.goalHours,
                 span: range,
                 now: store.now
-            ) { night in
-                editing = NightRef(id: night.id)
+            ) { session in
+                editing = NightRef(id: session.id)
             }
         }
         .padding(16)
@@ -119,10 +123,14 @@ struct TrendsView: View {
 
     private var tiles: some View {
         LazyVGrid(columns: tileColumns, spacing: 10) {
-            Tile(symbol: "bed.double.fill", value: Fmt.compact(Stats.average(current)), label: "average")
+            Tile(
+                symbol: "bed.double.fill",
+                value: Fmt.compact(Stats.dailyAverage(current, days: range, now: store.now)),
+                label: "a day"
+            )
             Tile(
                 symbol: "moon.zzz.fill",
-                value: Stats.averageDate(current.map(\.bedtime)).map(Fmt.clock) ?? "—",
+                value: Stats.averageDate(nights.map(\.bedtime)).map(Fmt.clock) ?? "—",
                 label: "bedtime"
             )
             Tile(
@@ -133,12 +141,18 @@ struct TrendsView: View {
             )
             Tile(
                 symbol: "hourglass",
-                value: "\(Fmt.hours(Stats.debt(current, goalHours: store.prefs.goalHours, days: min(range, 7))))h",
+                value: "\(Fmt.hours(Stats.debt(current, goalHours: store.prefs.goalHours, days: min(range, 7), now: store.now)))h",
                 label: "debt",
                 tint: Ink.warning
             )
             Tile(symbol: "checkmark.circle", value: coverage, label: "logged")
             Tile(symbol: "speedometer", value: efficiency, label: "efficiency")
+            Tile(
+                symbol: "sun.horizon.fill",
+                value: "\(Stats.napSessions(current).count)",
+                label: "naps",
+                tint: Color(hex: 0xFFC46B)
+            )
         }
     }
 
@@ -153,7 +167,7 @@ struct TrendsView: View {
     }
 
     private var regularity: String {
-        guard let value = Stats.sri(store.nights) else { return "—" }
+        guard let value = Stats.sri(store.sessions) else { return "—" }
         return "\(Int(max(0, value).rounded()))%"
     }
 
@@ -210,7 +224,7 @@ struct TrendsView: View {
     }
 
     private var insightList: some View {
-        let items = Insights.build(store.nights, goalHours: store.prefs.goalHours)
+        let items = Insights.build(store.sessions, goalHours: store.prefs.goalHours, now: store.now)
         return VStack(spacing: 8) {
             ForEach(items) { item in
                 HStack(spacing: 12) {

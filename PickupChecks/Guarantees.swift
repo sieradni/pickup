@@ -64,9 +64,9 @@ final class HealthIngestChecks: XCTestCase {
         ]
     }
 
-    func testOwnWriteDoesNotReturnAsAHealthNight() {
+    func testOwnWriteDoesNotReturnAsAHealthSession() {
         let mine = written(at(0, 22), at(1, 6))
-        XCTAssertTrue(HealthIngest.nights(from: mine, ours: ours).isEmpty)
+        XCTAssertTrue(HealthIngest.sessions(from: mine, ours: ours).isEmpty)
     }
 
     func testDeviceNightStillImports() {
@@ -75,11 +75,11 @@ final class HealthIngestChecks: XCTestCase {
             HealthSampleFact(start: at(1, 3), end: at(1, 4), kind: .deep, asleep: true, source: watch),
             HealthSampleFact(start: at(1, 4), end: at(1, 7), kind: .rem, asleep: true, source: watch)
         ]
-        let nights = HealthIngest.nights(from: device, ours: ours)
+        let sessions = HealthIngest.sessions(from: device, ours: ours)
 
-        XCTAssertEqual(nights.count, 1)
-        XCTAssertEqual(nights.first?.asleep ?? 0, 8 * 3600, accuracy: 1)
-        XCTAssertEqual(nights.first?.stages.count, 3)
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertEqual(sessions.first?.asleep ?? 0, 8 * 3600, accuracy: 1)
+        XCTAssertEqual(sessions.first?.stages.count, 3)
     }
 
     func testOwnSamplesDoNotBridgeTwoDeviceNights() {
@@ -88,18 +88,18 @@ final class HealthIngestChecks: XCTestCase {
             HealthSampleFact(start: at(0, 22), end: at(1, 6), kind: .core, asleep: true, source: watch),
             HealthSampleFact(start: at(1, 12), end: at(1, 16), kind: .core, asleep: true, source: watch)
         ]
-        let nights = HealthIngest.nights(from: facts, ours: ours)
+        let sessions = HealthIngest.sessions(from: facts, ours: ours)
 
         // Six hours apart on their own; the app's own four-hour sample sits
         // between them and would merge them if it were not dropped first.
-        XCTAssertEqual(nights.count, 2)
+        XCTAssertEqual(sessions.count, 2)
     }
 
     func testColdStartKeepsTheNightFromThePhone() {
         // Cold start: the night on disk came from the phone, and Health holds
         // only the copy the app wrote. Nothing may be relabelled.
-        let night = SleepNight(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
-        let imported = HealthIngest.nights(from: written(at(0, 23), at(1, 7)), ours: ours)
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
+        let imported = HealthIngest.sessions(from: written(at(0, 23), at(1, 7)), ours: ours)
 
         XCTAssertTrue(imported.isEmpty, "the app's own write came back as Health data")
 
@@ -107,7 +107,7 @@ final class HealthIngestChecks: XCTestCase {
         let kept = imported.reduce(night) { current, item in
             SleepMerge.merge(
                 current,
-                SleepNight(
+                SleepSession(
                     bedtime: item.bedtime,
                     wake: item.wake,
                     asleep: item.asleep,
@@ -118,5 +118,26 @@ final class HealthIngestChecks: XCTestCase {
         }
         XCTAssertEqual(kept.source, .pickup)
         XCTAssertEqual(kept.id, night.id)
+    }
+
+    /// A nap in Health is imported beside the night, not folded into it.
+    func testANapIsImportedAsItsOwnSession() {
+        let facts = [
+            HealthSampleFact(start: at(0, 22), end: at(1, 6), kind: .core, asleep: true, source: watch),
+            HealthSampleFact(start: at(1, 13), end: at(1, 13, 40), kind: .core, asleep: true, source: watch)
+        ]
+        let imported = HealthIngest.sessions(from: facts, ours: ours)
+
+        XCTAssertEqual(imported.count, 2)
+        let kinds = imported.map { item in
+            SleepSession(
+                bedtime: item.bedtime,
+                wake: item.wake,
+                asleep: item.asleep,
+                source: .health
+            ).kind
+        }
+        XCTAssertEqual(kinds.filter { $0 == .nap }.count, 1)
+        XCTAssertEqual(kinds.filter { $0 == .night }.count, 1)
     }
 }

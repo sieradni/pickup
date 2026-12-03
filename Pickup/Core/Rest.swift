@@ -27,10 +27,12 @@ struct MotionRest: Equatable, Sendable {
 enum RestRuns {
     /// A rest survives this much non-still noise in one piece.
     static let bridge: TimeInterval = 60 * 60
-    /// Anything shorter is a nap or a coffee break, not a night.
-    static let shortest: TimeInterval = 2.5 * 3600
-    /// The tail of a run this short is not worth reporting as a night.
-    static let openTail: TimeInterval = 30 * 60
+    /// Anything shorter is a doze, not a session. A rest this short or longer
+    /// is reported and then classified: long evening rests are nights, short
+    /// daytime ones are naps.
+    static let shortest: TimeInterval = SessionKind.napFloor
+    /// The tail of a run this short is not worth reporting.
+    static let openTail: TimeInterval = 15 * 60
 
     /// Motion samples arrive when the activity changes, so each one holds until
     /// the next. Only real motion ends a rest — standing up, walking, driving.

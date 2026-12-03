@@ -48,48 +48,105 @@ final class DetectionChecks: XCTestCase {
         XCTAssertEqual(runs.first?.end, at(1, 9))
     }
 
-    func testShortRestIsNotANight() {
+    func testShortDaytimeRestIsANap() {
         let samples = [
             MotionSample(start: at(0, 14), kind: .still),
-            MotionSample(start: at(0, 14, 30), kind: .unknown),
-            MotionSample(start: at(0, 15), kind: .active)
+            MotionSample(start: at(0, 14, 50), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(0, 16))
+
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first.flatMap { SessionRules.session(from: $0)?.kind }, .nap)
+    }
+
+    func testAFortyMinuteDaytimeRestIsNotCalledANap() {
+        // Still, yes, but a desk and a nap look the same; motion stays
+        // conservative below the nap floor.
+        let rest = MotionRest(start: at(0, 10), end: at(0, 10, 40), closed: true)
+        XCTAssertNil(SessionRules.session(from: rest))
+    }
+
+    func testADozeShorterThanTwentyMinutesIsDropped() {
+        let samples = [
+            MotionSample(start: at(0, 14), kind: .still),
+            MotionSample(start: at(0, 14, 15), kind: .active)
         ]
         XCTAssertTrue(RestRuns.detect(samples, until: at(0, 16)).isEmpty)
+    }
+
+    func testEveningRestIsANightAndAnAfternoonRestIsNot() {
+        let night = MotionRest(start: at(0, 23), end: at(1, 7), closed: true)
+        let nap = MotionRest(start: at(1, 14), end: at(1, 15), closed: true)
+        let breakAtWork = MotionRest(start: at(1, 10), end: at(1, 10, 15), closed: true)
+
+        XCTAssertEqual(SessionRules.session(from: night)?.kind, .night)
+        XCTAssertEqual(SessionRules.session(from: nap)?.kind, .nap)
+        XCTAssertNil(SessionRules.session(from: breakAtWork))
     }
 
     // MARK: - Merge precedence
 
     func testMarkedNightBeatsLongerInferredNight() {
-        let marked = SleepNight(bedtime: at(0, 23, 30), wake: at(1, 6, 30), source: .manual)
-        let inferred = SleepNight(bedtime: at(0, 22), wake: at(1, 7), source: .pickup)
+        let marked = SleepSession(bedtime: at(0, 23, 30), wake: at(1, 6, 30), source: .manual)
+        let inferred = SleepSession(bedtime: at(0, 22), wake: at(1, 7), source: .pickup)
         XCTAssertGreaterThan(inferred.window, marked.window)
 
         XCTAssertEqual(SleepMerge.merge(marked, inferred).id, marked.id)
         XCTAssertEqual(SleepMerge.merge(inferred, marked).id, marked.id)
 
-        let shorter = SleepNight(bedtime: at(0, 23), wake: at(1, 6), source: .pickup)
+        let shorter = SleepSession(bedtime: at(0, 23), wake: at(1, 6), source: .pickup)
         XCTAssertEqual(SleepMerge.merge(shorter, inferred).id, inferred.id)
+    }
+
+    /// Sleeps on one day are told apart by their windows, never by the day.
+    func testSessionsOnOneDayAreToldApartByTheirWindows() {
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
+        let nap = SleepSession(bedtime: at(1, 14), wake: at(1, 15), source: .pickup)
+        XCTAssertNil(SessionRules.matching(nap, in: [night]))
+
+        let again = SleepSession(bedtime: at(1, 14, 10), wake: at(1, 15, 10), source: .pickup)
+        XCTAssertEqual(SessionRules.matching(nap, in: [night, again])?.id, again.id)
+    }
+
+    func testAKindFollowsTheWindow() {
+        XCTAssertEqual(
+            SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup).kind,
+            .night
+        )
+        XCTAssertEqual(
+            SleepSession(bedtime: at(0, 13), wake: at(0, 14), source: .pickup).kind,
+            .nap
+        )
     }
 
     // MARK: - Probe scheduling
 
-    private var wakingAtHalfSeven: [SleepNight] {
+    private var wakingAtHalfSeven: [SleepSession] {
         (0..<5).map { offset in
-            SleepNight(bedtime: at(-offset - 1, 22), wake: at(-offset, 7, 30), source: .pickup)
+            SleepSession(bedtime: at(-offset - 1, 22), wake: at(-offset, 7, 30), source: .pickup)
         }
     }
 
     func testProbeAimsAtMedianWakeMinusLead() {
-        let target = Probe.next(from: at(0, 22), nights: wakingAtHalfSeven)
+        let target = Probe.next(from: at(0, 22), sessions: wakingAtHalfSeven)
         XCTAssertEqual(target, at(1, 7, 10))
     }
 
     func testProbeRollsPastAStaleTarget() {
-        XCTAssertEqual(Probe.next(from: at(0, 7, 25), nights: wakingAtHalfSeven), at(1, 7, 10))
+        XCTAssertEqual(Probe.next(from: at(0, 7, 25), sessions: wakingAtHalfSeven), at(1, 7, 10))
     }
 
     func testProbeUsesAnImminentTargetToday() {
-        XCTAssertEqual(Probe.next(from: at(0, 7, 0), nights: wakingAtHalfSeven), at(0, 7, 10))
+        XCTAssertEqual(Probe.next(from: at(0, 7, 0), sessions: wakingAtHalfSeven), at(0, 7, 10))
+    }
+
+    func testProbeIgnoresNaps() {
+        var sessions = wakingAtHalfSeven
+        sessions.insert(
+            SleepSession(bedtime: at(0, 14), wake: at(0, 15), source: .pickup),
+            at: 0
+        )
+        XCTAssertEqual(Probe.next(from: at(0, 22), sessions: sessions), at(1, 7, 10))
     }
 
     func testEarlyProbeIsRetriedSoon() {
@@ -101,42 +158,42 @@ final class DetectionChecks: XCTestCase {
     // MARK: - Sleep Regularity Index
 
     func testRegularityIsPerfectForIdenticalDays() {
-        let nights = (0..<6).map { offset in
-            SleepNight(bedtime: at(-offset - 1, 22), wake: at(-offset, 6), source: .pickup)
+        let sessions = (0..<6).map { offset in
+            SleepSession(bedtime: at(-offset - 1, 22), wake: at(-offset, 6), source: .pickup)
         }
-        let sri = Stats.sri(nights, days: 7)
+        let sri = Stats.sri(sessions, days: 7)
 
         XCTAssertNotNil(sri)
         XCTAssertEqual(sri ?? 0, 100, accuracy: 0.001)
     }
 
     func testRegularityIsNeutralForChanceAgreement() {
-        var nights: [SleepNight] = []
+        var sessions: [SleepSession] = []
         for offset in 0..<9 {
             let day = -offset
             if offset % 2 == 0 {
-                nights.append(SleepNight(bedtime: at(day - 1, 22), wake: at(day, 6), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(day - 1, 22), wake: at(day, 6), source: .pickup))
             } else {
-                nights.append(SleepNight(bedtime: at(day, 4), wake: at(day, 12), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(day, 4), wake: at(day, 12), source: .pickup))
             }
         }
-        let sri = Stats.sri(nights, days: 9)
+        let sri = Stats.sri(sessions, days: 9)
 
         XCTAssertNotNil(sri)
         XCTAssertEqual(sri ?? -100, 0, accuracy: 1)
     }
 
     func testRegularityClampsAtZeroWhenInverted() {
-        var nights: [SleepNight] = []
+        var sessions: [SleepSession] = []
         for offset in 0..<9 {
             let day = -offset
             if offset % 2 == 0 {
-                nights.append(SleepNight(bedtime: at(day - 1, 22), wake: at(day, 6), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(day - 1, 22), wake: at(day, 6), source: .pickup))
             } else {
-                nights.append(SleepNight(bedtime: at(day, 6), wake: at(day, 14), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(day, 6), wake: at(day, 14), source: .pickup))
             }
         }
-        XCTAssertEqual(Stats.sri(nights, days: 9) ?? -100, 0, accuracy: 0.0001)
+        XCTAssertEqual(Stats.sri(sessions, days: 9) ?? -100, 0, accuracy: 0.0001)
     }
 
     // MARK: - Stage shape
@@ -151,14 +208,14 @@ final class DetectionChecks: XCTestCase {
             Stage(kind: .awake, start: at(1, 3, 10), end: at(1, 3, 12)),
             Stage(kind: .core, start: at(1, 3, 12), end: at(1, 7))
         ]
-        let night = SleepNight(
+        let session = SleepSession(
             bedtime: at(0, 23),
             wake: at(1, 7),
             asleep: 448 * 60,
             source: .health,
             stages: stages
         )
-        let shape = NightShape(night)
+        let shape = NightShape(session)
 
         XCTAssertNotNil(shape)
         XCTAssertEqual(shape?.onset ?? 0, 20 * 60, accuracy: 0.001)
@@ -169,18 +226,18 @@ final class DetectionChecks: XCTestCase {
     // MARK: - Insights
 
     func testBedtimeDriftIsReported() {
-        var nights: [SleepNight] = []
+        var sessions: [SleepSession] = []
         for offset in 0..<9 {
             switch offset {
             case 0..<3:
-                nights.append(SleepNight(bedtime: at(-offset, 0), wake: at(-offset, 7), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(-offset, 0), wake: at(-offset, 7), source: .pickup))
             case 3..<6:
-                nights.append(SleepNight(bedtime: at(-offset - 1, 23, 30), wake: at(-offset, 7), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(-offset - 1, 23, 30), wake: at(-offset, 7), source: .pickup))
             default:
-                nights.append(SleepNight(bedtime: at(-offset - 1, 23), wake: at(-offset, 7), source: .pickup))
+                sessions.append(SleepSession(bedtime: at(-offset - 1, 23), wake: at(-offset, 7), source: .pickup))
             }
         }
-        let drift = Insights.build(nights, goalHours: 8).first { $0.id == "drift" }
+        let drift = Insights.build(sessions, goalHours: 8, now: at(0, 12)).first { $0.id == "drift" }
 
         XCTAssertNotNil(drift)
         XCTAssertEqual(drift?.value, "+1.0h")

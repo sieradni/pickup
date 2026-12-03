@@ -8,20 +8,22 @@ enum HealthState: String, Sendable {
     case unavailable
 }
 
-/// What happened to a night that was typed in.
+/// What happened to a session that was typed in.
 enum SaveOutcome: Equatable {
     case saved
     case conflict(day: Date)
     case invalid(DraftIssue)
 }
 
-/// Owns every night on the device and decides how a night is measured:
-/// a marked bedtime, the gap between two pickups, or Health when it knows better.
+/// Owns every session on the device and decides how sleep is measured:
+/// a marked bedtime, the gap between two pickups, or Health when it knows
+/// better. A day may hold a night and any number of naps; sessions are told
+/// apart by their windows, never by the day alone.
 @MainActor
 final class Store: ObservableObject {
     static let shared = Store()
 
-    @Published private(set) var nights: [SleepNight] = []
+    @Published private(set) var sessions: [SleepSession] = []
     @Published private(set) var prefs = Preferences()
     @Published private(set) var tracking = Tracking()
     @Published private(set) var health: HealthState = .unknown
@@ -54,13 +56,34 @@ final class Store: ObservableObject {
         return max(0, now.timeIntervalSince(bedtime))
     }
 
-    var lastNight: SleepNight? { nights.first }
+    /// The most recent session, night or nap.
+    var lastSession: SleepSession? { sessions.first }
 
-    func night(_ id: UUID) -> SleepNight? { nights.first { $0.id == id } }
+    func session(_ id: UUID) -> SleepSession? { sessions.first { $0.id == id } }
 
-    func night(for day: Date) -> SleepNight? {
-        nights.first { Calendar.current.isDate($0.day, inSameDayAs: day) }
+    /// Every session filed under a wake day, oldest first.
+    func sessionsOn(_ day: Date) -> [SleepSession] {
+        let calendar = Calendar.current
+        return sessions
+            .filter { calendar.isDate($0.day, inSameDayAs: day) }
+            .sorted { $0.bedtime < $1.bedtime }
     }
+
+    /// A day with its total, naps included.
+    func sleepDay(_ day: Date) -> SleepDay? {
+        SleepDays.on(day, in: sessions)
+    }
+
+    /// The night a day is remembered by; a day with only naps has none.
+    func night(for day: Date) -> SleepSession? {
+        guard let longest = sleepDay(day)?.mainNight, longest.kind == .night else {
+            return nil
+        }
+        return longest
+    }
+
+    /// The session the Now screen is about: today's latest, or the previous one.
+    var today: SleepDay? { sleepDay(now) }
 
     // MARK: - Lifecycle
 
@@ -68,11 +91,13 @@ final class Store: ObservableObject {
         guard !loaded else { return }
         loaded = true
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        nights = read([SleepNight].self, "nights.json") ?? []
+        // The file keeps its original name so sessions recorded before naps
+        // existed are still found.
+        sessions = read([SleepSession].self, "nights.json") ?? []
         prefs = read(Preferences.self, "prefs.json") ?? Preferences()
         tracking = read(Tracking.self, "tracking.json") ?? Tracking()
         motion = motions.state
-        sortNights()
+        sortSessions()
     }
 
     func refresh() async {
@@ -87,7 +112,7 @@ final class Store: ObservableObject {
         if prefs.motionRead {
             await importMotion()
         }
-        PickupTask.schedule(at: Probe.next(from: now, nights: nights))
+        PickupTask.schedule(at: Probe.next(from: now, sessions: sessions))
     }
 
     func tick(_ date: Date) {
@@ -98,7 +123,7 @@ final class Store: ObservableObject {
         load()
         tracking.lastActive = Date()
         saveTracking()
-        PickupTask.schedule(at: Probe.next(from: Date(), nights: nights))
+        PickupTask.schedule(at: Probe.next(from: Date(), sessions: sessions))
     }
 
     /// Called by the background probe: the phone is unlocked, so this is a pickup.
@@ -121,12 +146,13 @@ final class Store: ObservableObject {
         load()
         if let bedtime = tracking.bedtime {
             let picked = min(tracking.wakeProbe ?? Date(), Date())
-            let wake = max(picked, bedtime.addingTimeInterval(60))
+            let wake = max(picked, bedtime.addingTimeInterval(SessionKind.napFloor))
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
-            let night = SleepNight(bedtime: bedtime, wake: wake, source: .manual)
-            Task { await insert(night) }
+            // The window decides what it was: a nap stays a nap.
+            let session = SleepSession(bedtime: bedtime, wake: wake, source: .manual)
+            Task { await insert(session) }
             Feedback.success(prefs.haptics)
         } else {
             tracking.bedtime = Date()
@@ -143,13 +169,13 @@ final class Store: ObservableObject {
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
-            await insert(SleepNight(bedtime: bedtime, wake: wake, source: .manual))
+            await insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
             return
         }
 
         guard let last = tracking.lastActive else { return }
         let wake = min(tracking.wakeProbe ?? date, date)
-        guard let night = gapNight(from: last, to: wake) else {
+        guard let session = gapSession(from: last, to: wake) else {
             if tracking.wakeProbe != nil {
                 tracking.wakeProbe = nil
                 saveTracking()
@@ -159,7 +185,7 @@ final class Store: ObservableObject {
         tracking.lastActive = date
         tracking.wakeProbe = nil
         saveTracking()
-        await insert(night)
+        await insert(session)
     }
 
     /// A night only ends on a pickup far enough from bedtime to be morning.
@@ -172,38 +198,46 @@ final class Store: ObservableObject {
         return hour >= 5 && hour <= 13
     }
 
-    /// A night without a marked bedtime: the phone was put down, then picked up.
-    private func gapNight(from start: Date, to end: Date) -> SleepNight? {
-        let gap = end.timeIntervalSince(start)
-        guard gap >= 3 * 3600, gap <= 16 * 3600 else { return nil }
-        let calendar = Calendar.current
-        let started = calendar.component(.hour, from: start)
-        let ended = calendar.component(.hour, from: end)
-        guard started >= 20 || started <= 5 else { return nil }
-        guard ended >= 4 else { return nil }
-        guard night(for: end) == nil else { return nil }
-        return SleepNight(bedtime: start, wake: end, source: .pickup)
+    /// A session without a marked bedtime: the phone was put down, then picked
+    /// up. Long evening gaps are nights, short daytime ones are naps.
+    private func gapSession(from start: Date, to end: Date) -> SleepSession? {
+        if let night = SessionRules.night(start, end), !covered(night) {
+            return night
+        }
+        // A short gap between two app opens is a switched-off screen, not a
+        // nap. Motion is the reliable nap signal; this path needs a long rest.
+        guard prefs.napDetection,
+              let nap = SessionRules.nap(start, end),
+              nap.window >= SessionRules.gapNapFloor,
+              !covered(nap)
+        else { return nil }
+        return nap
+    }
+
+    /// True when any recorded session already covers part of this window.
+    private func covered(_ session: SleepSession) -> Bool {
+        !SessionRules.covering(session, in: sessions).isEmpty
     }
 
     // MARK: - Editing
 
-    /// The one write path for a night that was typed in or corrected. A night
-    /// already on the same day is a conflict unless the caller has confirmed
-    /// replacing it, so a manual entry never silently swallows a detected night.
+    /// The one write path for a session that was typed in or corrected. A
+    /// window already covered by another session is a conflict unless the
+    /// caller has confirmed replacing it, so a new nap never silently swallows
+    /// part of the night beside it.
     @discardableResult
-    func save(_ draft: NightDraft, replacingSameDay: Bool = false) -> SaveOutcome {
+    func save(_ draft: NightDraft, replacingOverlap: Bool = false) -> SaveOutcome {
         load()
-        if let issue = draft.validate(in: nights) {
-            if issue != .dayTaken { return .invalid(issue) }
-            guard replacingSameDay else { return .conflict(day: draft.day) }
+        if let issue = draft.validate(in: sessions) {
+            if issue != .overlapsExisting { return .invalid(issue) }
+            guard replacingOverlap else { return .conflict(day: draft.day) }
         }
 
-        let day = draft.day
-        let existing = draft.id.flatMap { night($0) }
+        let existing = draft.id.flatMap { session($0) }
         var entry = draft.night(existing: existing)
 
-        // A corrected night becomes the app's own record, so neither detection
-        // nor Health can overrule what was typed in.
+        // A corrected session becomes the app's own record, so neither
+        // detection nor Health can overrule what was typed in.
         if let existing {
             let corrected = existing.bedtime != entry.bedtime
                 || existing.wake != entry.wake
@@ -211,19 +245,18 @@ final class Store: ObservableObject {
             if corrected { entry.source = .manual }
         }
 
-        if let occupant = nights.first(where: {
-            $0.id != entry.id && Calendar.current.isDate($0.day, inSameDayAs: day)
-        }) {
-            guard replacingSameDay else { return .conflict(day: day) }
-            delete(occupant.id)
+        let overlapping = sessions.filter { $0.id != entry.id && SessionRules.overlaps($0, entry) }
+        if !overlapping.isEmpty {
+            guard replacingOverlap else { return .conflict(day: draft.day) }
+            for other in overlapping { delete(other.id) }
         }
 
-        if let index = nights.firstIndex(where: { $0.id == entry.id }) {
-            nights[index] = entry
+        if let index = sessions.firstIndex(where: { $0.id == entry.id }) {
+            sessions[index] = entry
         } else {
-            nights.append(entry)
+            sessions.append(entry)
         }
-        saveNights()
+        saveSessions()
 
         if existing != nil {
             syncEdited(entry)
@@ -240,47 +273,52 @@ final class Store: ObservableObject {
 
     @discardableResult
     func replace(day: Date, with draft: NightDraft) -> SaveOutcome {
-        save(draft, replacingSameDay: true)
+        save(draft, replacingOverlap: true)
     }
 
     /// Wake days in the last `back` days with no night on them, newest first.
+    /// A day that has only naps still counts as missing a night.
     func missingDays(back: Int = 30, calendar: Calendar = .current) -> [Date] {
         let today = calendar.startOfDay(for: Date())
-        let covered = Set(nights.map { calendar.startOfDay(for: $0.day) })
+        let covered = Set(
+            sessions
+                .filter { $0.kind == .night }
+                .map { calendar.startOfDay(for: $0.day) }
+        )
         return (0..<max(0, back)).compactMap { offset -> Date? in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
             return covered.contains(day) ? nil : day
         }
     }
 
-    /// Removes a night and hands it back, so the caller can offer an undo.
+    /// Removes a session and hands it back, so the caller can offer an undo.
     @discardableResult
-    func delete(_ id: UUID) -> SleepNight? {
-        guard let index = nights.firstIndex(where: { $0.id == id }) else { return nil }
-        let removed = nights[index]
-        nights.remove(at: index)
-        saveNights()
+    func delete(_ id: UUID) -> SleepSession? {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return nil }
+        let removed = sessions[index]
+        sessions.remove(at: index)
+        saveSessions()
         syncDeleted(id, source: removed.source)
         return removed
     }
 
-    func restore(_ night: SleepNight) {
+    func restore(_ session: SleepSession) {
         load()
-        guard self.night(night.id) == nil else { return }
-        nights.append(night)
-        saveNights()
-        writeToHealth(night)
+        guard self.session(session.id) == nil else { return }
+        sessions.append(session)
+        saveSessions()
+        writeToHealth(session)
     }
 
     func setBedtime(_ id: UUID, to time: Date) {
-        guard let found = night(id) else { return }
+        guard let found = session(id) else { return }
         var draft = NightDraft(night: found)
         draft.setBed(time)
         save(draft)
     }
 
     func setWake(_ id: UUID, to time: Date) {
-        guard let found = night(id) else { return }
+        guard let found = session(id) else { return }
         var draft = NightDraft(night: found)
         draft.setWake(time)
         save(draft)
@@ -295,6 +333,14 @@ final class Store: ObservableObject {
         prefs.haptics = enabled
         write(prefs, "prefs.json")
         Feedback.tap(enabled)
+    }
+
+    func setNapDetection(_ enabled: Bool) async {
+        prefs.napDetection = enabled
+        write(prefs, "prefs.json")
+        guard enabled else { return }
+        lastMotion = nil
+        await importMotion()
     }
 
 #if HEALTHKIT
@@ -325,28 +371,31 @@ final class Store: ObservableObject {
 
     // MARK: - Inserting
 
-    private func insert(_ night: SleepNight) async {
-        let existing = nights.first { Calendar.current.isDate($0.day, inSameDayAs: night.day) }
-        let merged = existing.map { SleepMerge.merge($0, night) } ?? night
+    /// A detected or marked session. When it is another view of a session that
+    /// already exists — motion and a probe often see the same rest — the two
+    /// are merged; otherwise it sits beside the day's other sessions.
+    private func insert(_ session: SleepSession) async {
+        let existing = SessionRules.matching(session, in: sessions)
+        let merged = existing.map { SleepMerge.merge($0, session) } ?? session
 
-        if let existing, let index = nights.firstIndex(where: { $0.id == existing.id }) {
-            nights[index] = merged
+        if let existing, let index = sessions.firstIndex(where: { $0.id == existing.id }) {
+            sessions[index] = merged
         } else {
-            nights.append(merged)
+            sessions.append(merged)
         }
-        saveNights()
+        saveSessions()
 
         writeToHealth(merged)
     }
 
-    /// Health mirrors only the nights this app recorded; another device's
+    /// Health mirrors only the sessions this app recorded; another device's
     /// samples are never rewritten or deleted.
-    private func writeToHealth(_ night: SleepNight) {
+    private func writeToHealth(_ session: SleepSession) {
 #if HEALTHKIT
-        guard night.source != .health, prefs.healthWrite else { return }
+        guard session.source != .health, prefs.healthWrite else { return }
         Task {
             guard await ensureAccess() else { return }
-            try? await client.write(night)
+            try? await client.write(session)
         }
 #endif
     }
@@ -356,15 +405,15 @@ final class Store: ObservableObject {
 
     /// Date pickers deliver a value per tick, so Health is updated once the
     /// edit settles rather than on every change.
-    private func syncEdited(_ night: SleepNight) {
-        guard night.source != .health, prefs.healthWrite else { return }
-        healthWork[night.id]?.cancel()
-        healthWork[night.id] = Task {
+    private func syncEdited(_ session: SleepSession) {
+        guard session.source != .health, prefs.healthWrite else { return }
+        healthWork[session.id]?.cancel()
+        healthWork[session.id] = Task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
             guard await ensureAccess() else { return }
-            try? await client.remove(night.id)
-            try? await client.write(night)
+            try? await client.remove(session.id)
+            try? await client.write(session)
         }
     }
 
@@ -378,7 +427,7 @@ final class Store: ObservableObject {
         }
     }
 #else
-    private func syncEdited(_ night: SleepNight) {}
+    private func syncEdited(_ session: SleepSession) {}
     private func syncDeleted(_ id: UUID, source: SleepSource?) {}
 #endif
 
@@ -410,24 +459,25 @@ final class Store: ObservableObject {
         defer { importing = false }
 
         let start = Calendar.current.date(byAdding: .day, value: -120, to: Date()) ?? Date()
-        guard let fetched = try? await client.nights(since: start) else { return }
+        guard let fetched = try? await client.sessions(since: start) else { return }
 
         for item in fetched {
-            let night = SleepNight(
+            let session = SleepSession(
                 bedtime: item.bedtime,
                 wake: item.wake,
                 asleep: item.asleep,
                 source: .health,
                 stages: item.stages
             )
-            if let index = nights.firstIndex(where: { Calendar.current.isDate($0.day, inSameDayAs: night.day) }) {
-                nights[index] = SleepMerge.merge(nights[index], night)
+            if let existing = SessionRules.matching(session, in: sessions),
+               let index = sessions.firstIndex(where: { $0.id == existing.id }) {
+                sessions[index] = SleepMerge.merge(existing, session)
             } else {
-                nights.append(night)
+                sessions.append(session)
             }
         }
         lastImport = Date()
-        saveNights()
+        saveSessions()
     }
 #endif
 
@@ -464,17 +514,18 @@ final class Store: ObservableObject {
 
         var changed = false
         for rest in rests {
-            guard !overlapsLive(rest), let night = motionNight(rest) else { continue }
-            if let index = nights.firstIndex(where: { Calendar.current.isDate($0.day, inSameDayAs: night.day) }) {
-                let merged = SleepMerge.merge(nights[index], night)
-                guard merged != nights[index] else { continue }
-                nights[index] = merged
+            guard !overlapsLive(rest), let session = motionSession(rest) else { continue }
+            if let existing = SessionRules.matching(session, in: sessions),
+               let index = sessions.firstIndex(where: { $0.id == existing.id }) {
+                let merged = SleepMerge.merge(sessions[index], session)
+                guard merged != sessions[index] else { continue }
+                sessions[index] = merged
             } else {
-                nights.append(night)
+                sessions.append(session)
             }
             changed = true
         }
-        if changed { saveNights() }
+        if changed { saveSessions() }
     }
 
     private func overlapsLive(_ rest: MotionRest) -> Bool {
@@ -482,28 +533,24 @@ final class Store: ObservableObject {
         return rest.end > bedtime
     }
 
-    /// The phone spent the night still: put down in the evening, picked up in
-    /// the morning. Short daytime rests are deliberately ignored.
-    private func motionNight(_ rest: MotionRest) -> SleepNight? {
-        let gap = rest.duration
-        guard gap >= 3 * 3600, gap <= 10 * 3600 else { return nil }
-        let calendar = Calendar.current
-        let started = calendar.component(.hour, from: rest.start)
-        let ended = calendar.component(.hour, from: rest.end)
-        guard started >= 20 || started <= 3 else { return nil }
-        guard ended >= 4, ended <= 15 else { return nil }
-        return SleepNight(bedtime: rest.start, wake: rest.end, source: .pickup)
+    /// A still phone is a night when it went down in the evening and came back
+    /// in the morning, and a nap when the stillness is short and daytime.
+    /// Anything else is a coffee break, not a session.
+    private func motionSession(_ rest: MotionRest) -> SleepSession? {
+        guard let session = SessionRules.session(from: rest) else { return nil }
+        if session.kind == .nap, !prefs.napDetection { return nil }
+        return session
     }
 
     // MARK: - Persistence
 
-    private func sortNights() {
-        nights.sort { $0.wake > $1.wake }
+    private func sortSessions() {
+        sessions.sort { $0.wake > $1.wake }
     }
 
-    private func saveNights() {
-        sortNights()
-        write(nights, "nights.json")
+    private func saveSessions() {
+        sortSessions()
+        write(sessions, "nights.json")
     }
 
     private func saveTracking() {

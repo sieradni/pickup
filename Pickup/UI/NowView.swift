@@ -4,7 +4,7 @@ struct NowView: View {
     @EnvironmentObject private var store: Store
     @State private var showSettings = false
     @State private var editing: NightRef?
-    @State private var creating = false
+    @State private var adding: SessionKind?
     @State private var pulse = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 52
@@ -19,6 +19,7 @@ struct NowView: View {
                     ringBlock
                     times
                     actionRow
+                    todayCard
                     strip
                 }
                 .padding(.horizontal, 22)
@@ -33,8 +34,9 @@ struct NowView: View {
         .sheet(item: $editing) { ref in
             NightSheet(nightID: ref.id).environmentObject(store)
         }
-        .sheet(isPresented: $creating) {
-            NightSheet(nightID: nil, day: store.now).environmentObject(store)
+        .sheet(item: $adding) { kind in
+            NightSheet(nightID: nil, day: store.now, kind: kind, now: store.now)
+                .environmentObject(store)
         }
     }
 
@@ -118,15 +120,14 @@ struct NowView: View {
 
     @ViewBuilder
     private var pills: some View {
+        let entries = todaySessions
         timePill(
             symbol: "moon.fill",
-            value: store.sleeping
-                ? store.tracking.bedtime.map(Fmt.clock)
-                : store.lastNight.map { Fmt.clock($0.bedtime) }
+            value: store.sleeping ? store.tracking.bedtime.map(Fmt.clock) : entries.first.map { Fmt.clock($0.bedtime) }
         )
         timePill(
             symbol: "sunrise.fill",
-            value: store.sleeping ? nil : store.lastNight.map { Fmt.clock($0.wake) }
+            value: store.sleeping ? nil : entries.last.map { Fmt.clock($0.wake) }
         )
     }
 
@@ -171,20 +172,115 @@ struct NowView: View {
             }
             .buttonStyle(.plain)
 
-            if let last = store.lastNight, !store.sleeping {
+            if !store.sleeping {
+                IconButton(symbol: SessionKind.nap.symbol, diameter: 56) {
+                    adding = .nap
+                }
+            }
+
+            if let last = store.lastSession, !store.sleeping {
                 IconButton(symbol: "slider.horizontal.3", diameter: 56) {
                     editing = NightRef(id: last.id)
                 }
             } else if !store.sleeping {
                 IconButton(symbol: "plus", diameter: 56) {
-                    creating = true
+                    adding = .night
                 }
             }
         }
     }
 
+    /// Today's sessions in the order they happened, so a nap sits beside the
+    /// night it followed instead of hiding inside a daily total.
+    private var todayCard: some View {
+        let entries = todaySessions
+        let total = todayAsleep
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("TODAY")
+                    .font(.pickupMicro)
+                    .tracking(1.6)
+                    .foregroundStyle(Ink.faded)
+                Spacer()
+                Text(entries.isEmpty && !store.sleeping ? "—" : Fmt.duration(total))
+                    .font(.pickupCaption)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.dim)
+            }
+
+            if entries.isEmpty && !store.sleeping {
+                Text("Nothing yet. Sleep, a nap, or a session you remember can be added here.")
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                if store.sleeping, let bedtime = store.tracking.bedtime {
+                    liveRow(bedtime)
+                }
+                ForEach(entries) { session in
+                    sessionRow(session)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .card()
+    }
+
+    private func sessionRow(_ session: SleepSession) -> some View {
+        Button {
+            editing = NightRef(id: session.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: session.kind.symbol)
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded)
+                    .frame(width: 18)
+                Text(Fmt.span(session.bedtime, session.wake))
+                    .font(.pickupFootnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.text)
+                if session.kind == .nap {
+                    Text("nap")
+                        .font(.pickupMicro)
+                        .foregroundStyle(Ink.faded)
+                }
+                Spacer(minLength: 6)
+                Text(Fmt.duration(session.asleep))
+                    .font(.pickupFootnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.dim)
+                Image(systemName: session.source.symbol)
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded)
+            }
+            .frame(minHeight: Layout.minTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func liveRow(_ bedtime: Date) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "moon.fill")
+                .font(.pickupMicro)
+                .foregroundStyle(Ink.positive)
+                .frame(width: 18)
+            Text(Fmt.span(bedtime, store.now))
+                .font(.pickupFootnote)
+                .monospacedDigit()
+                .foregroundStyle(Ink.text)
+            Spacer(minLength: 6)
+            Text(Fmt.duration(store.elapsed))
+                .font(.pickupFootnote)
+                .monospacedDigit()
+                .foregroundStyle(Ink.dim)
+        }
+        .frame(minHeight: Layout.minTarget)
+    }
+
     private var strip: some View {
-        let recent = Stats.window(store.nights, days: 14, now: store.now)
+        let recent = Stats.dayTotals(store.sessions, days: 14, now: store.now)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("LAST 14")
@@ -192,33 +288,41 @@ struct NowView: View {
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
                 Spacer()
-                Text(recent.isEmpty ? "—" : Fmt.compact(Stats.average(recent)))
+                Text(recent.isEmpty ? "—" : Fmt.compact(Stats.dailyAverage(store.sessions, days: 14, now: store.now)))
                     .font(.pickupCaption)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
             }
-            NightStrip(nights: recent, goal: store.prefs.goalHours)
+            NightStrip(days: recent, goal: store.prefs.goalHours)
                 .frame(height: 84)
         }
         .padding(16)
         .card()
     }
 
+    private var todaySessions: [SleepSession] {
+        store.sessionsOn(store.now)
+    }
+
+    private var todayAsleep: TimeInterval {
+        let recorded = todaySessions.reduce(0) { $0 + $1.asleep }
+        return recorded + (store.sleeping ? store.elapsed : 0)
+    }
+
+    /// The ring is the day, not the session: a nap already slept today counts
+    /// towards it, and the session in progress adds its time as it runs.
     private var progress: Double {
         let goal = store.prefs.goalHours * 3600
         guard goal > 0 else { return 0 }
-        if store.sleeping { return min(1, store.elapsed / goal) }
-        guard let night = store.lastNight else { return 0 }
-        return min(1, night.asleep / goal)
+        return min(1, todayAsleep / goal)
     }
 
     private var value: String {
-        if store.sleeping { return Fmt.duration(store.elapsed) }
-        if let night = store.lastNight { return Fmt.duration(night.asleep) }
+        if todayAsleep > 0 { return Fmt.duration(todayAsleep) }
         return Fmt.goal(store.prefs.goalHours)
     }
 
     private var label: String {
-        store.lastNight == nil && !store.sleeping ? "GOAL" : "ASLEEP"
+        todayAsleep <= 0 && !store.sleeping ? "GOAL" : "ASLEEP"
     }
 }

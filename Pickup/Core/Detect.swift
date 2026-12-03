@@ -1,10 +1,11 @@
 import Foundation
 
-/// Resolves two recorded nights for the same day into one.
+/// Resolves two records of the same sleep into one. Callers only pair sessions
+/// whose windows overlap, so a nap is never folded into a neighbouring night.
 enum SleepMerge {
     /// Health knows the stages and the real window; pickup knows when you got up.
-    /// A night you marked by hand is never overruled by an inferred one.
-    static func merge(_ a: SleepNight, _ b: SleepNight) -> SleepNight {
+    /// A session marked by hand is never overruled by an inferred one.
+    static func merge(_ a: SleepSession, _ b: SleepSession) -> SleepSession {
         if a.source == .health, b.source == .health {
             return a.asleep >= b.asleep ? a : b
         }
@@ -29,12 +30,13 @@ enum SleepMerge {
         }
 
         let asleep = min(health.asleep, wake.timeIntervalSince(bedtime))
-        return SleepNight(
+        return SleepSession(
             id: health.id,
             bedtime: bedtime,
             wake: wake,
             asleep: max(0, asleep),
             source: .health,
+            kind: SessionKind(window: max(0, wake.timeIntervalSince(bedtime))),
             stages: health.stages
         )
     }
@@ -57,8 +59,8 @@ enum Probe {
 
     /// The wake time this pattern keeps returning to, minus the lead. A target
     /// already in the past rolls to the next occurrence rather than firing now.
-    static func next(from date: Date, nights: [SleepNight], calendar: Calendar = .current) -> Date {
-        guard let typical = Stats.typicalWake(nights) else {
+    static func next(from date: Date, sessions: [SleepSession], calendar: Calendar = .current) -> Date {
+        guard let typical = Stats.typicalWake(sessions) else {
             return date.addingTimeInterval(fallback)
         }
         let parts = calendar.dateComponents([.hour, .minute], from: typical)

@@ -5,30 +5,33 @@ struct LogView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var sheet: LogSheet?
-    @State private var deleted: SleepNight?
+    @State private var deleted: SleepSession?
     @State private var undoWork: Task<Void, Never>?
 
     private enum LogSheet: Identifiable {
         case edit(UUID)
-        case create(Date)
+        case create(Date, SessionKind)
 
         var id: String {
             switch self {
             case .edit(let id): return id.uuidString
-            case .create(let day): return "new-\(day.timeIntervalSince1970)"
+            case .create(let day, let kind): return "new-\(kind.rawValue)-\(day.timeIntervalSince1970)"
             }
         }
     }
 
-    private struct DayRow: Identifiable {
+    private struct DayEntry: Identifiable {
         let day: Date
-        let night: SleepNight?
-        var id: String { "\(day.timeIntervalSince1970)-\(night?.id.uuidString ?? "gap")" }
+        let sessions: [SleepSession]
+
+        var id: String { String(day.timeIntervalSince1970) }
+
+        var total: TimeInterval { sessions.reduce(0) { $0 + $1.asleep } }
     }
 
     private struct MonthGroup: Identifiable {
         let month: Date
-        let rows: [DayRow]
+        let entries: [DayEntry]
         var id: String { String(month.timeIntervalSince1970) }
     }
 
@@ -38,7 +41,7 @@ struct LogView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
-                    if store.nights.isEmpty {
+                    if store.sessions.isEmpty {
                         emptyState
                     }
                     ForEach(groups) { group in
@@ -49,12 +52,8 @@ struct LogView: View {
                             .padding(.top, 22)
                             .padding(.bottom, 6)
 
-                        ForEach(group.rows) { row in
-                            if let night = row.night {
-                                nightRow(night)
-                            } else {
-                                gapRow(row.day)
-                            }
+                        ForEach(group.entries) { entry in
+                            entryRows(entry)
                             Rectangle()
                                 .fill(Ink.line)
                                 .frame(height: 1)
@@ -73,10 +72,10 @@ struct LogView: View {
         .sheet(item: $sheet) { selection in
             switch selection {
             case .edit(let id):
-                NightSheet(nightID: id, onDelete: deletedNight)
+                NightSheet(nightID: id, onDelete: deletedSession)
                     .environmentObject(store)
-            case .create(let day):
-                NightSheet(nightID: nil, day: day)
+            case .create(let day, let kind):
+                NightSheet(nightID: nil, day: day, kind: kind)
                     .environmentObject(store)
             }
         }
@@ -88,7 +87,7 @@ struct LogView: View {
                 Text("Log")
                     .font(.pickupTitle)
                     .foregroundStyle(Ink.text)
-                Text(store.nights.isEmpty ? "no nights yet" : "\(store.nights.count) nights")
+                Text(summary)
                     .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
             }
@@ -99,22 +98,29 @@ struct LogView: View {
         .padding(.bottom, 4)
     }
 
+    private var summary: String {
+        guard !store.sessions.isEmpty else { return "no sessions yet" }
+        let nights = Stats.nightSessions(store.sessions).count
+        let naps = Stats.napSessions(store.sessions).count
+        return "\(nights) nights · \(naps) naps"
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
             Image(systemName: "moon.stars.fill")
                 .font(.system(.largeTitle, design: .rounded, weight: .light))
                 .foregroundStyle(Ink.surface)
-            Text("No nights yet")
+            Text("No sleep yet")
                 .font(.pickupLabel)
                 .foregroundStyle(Ink.text)
-            Text("Nights appear here as the phone is put down and picked up. A night you remember can be typed in instead.")
+            Text("Nights and naps appear here as the phone is put down and picked up. A session you remember can be typed in instead.")
                 .font(.pickupCaption)
                 .foregroundStyle(Ink.dim)
                 .fixedSize(horizontal: false, vertical: true)
             Button(action: add) {
                 HStack(spacing: 8) {
                     Image(systemName: "plus")
-                    Text("Add a night")
+                    Text("Add a session")
                 }
                 .font(.pickupHeadline)
                 .foregroundStyle(Ink.onAccent)
@@ -134,38 +140,86 @@ struct LogView: View {
         let today = calendar.startOfDay(for: store.now)
         let floor = calendar.date(byAdding: .day, value: -29, to: today) ?? today
 
-        // The last 30 days are enumerated so a night with no data at all is a
+        // The last 30 days are enumerated so a day with no sleep at all is a
         // row you can enter, not an absence you have to hunt for.
-        var rows = Stats.days(30, now: store.now).map { day in
-            DayRow(day: day, night: store.night(for: day))
+        let byDay = Dictionary(
+            uniqueKeysWithValues: SleepDays.group(store.sessions).map { ($0.day, $0.sessions) }
+        )
+        var entries = Stats.days(30, now: store.now).map { day in
+            DayEntry(day: day, sessions: byDay[day] ?? [])
         }
-        rows += store.nights
-            .filter { $0.day < floor }
-            .map { DayRow(day: $0.day, night: $0) }
+        entries += byDay.keys
+            .filter { $0 < floor }
+            .map { DayEntry(day: $0, sessions: byDay[$0] ?? []) }
 
-        var buckets: [Date: [DayRow]] = [:]
-        for row in rows {
-            let parts = calendar.dateComponents([.year, .month], from: row.day)
+        var buckets: [Date: [DayEntry]] = [:]
+        for entry in entries {
+            let parts = calendar.dateComponents([.year, .month], from: entry.day)
             guard let month = calendar.date(from: parts) else { continue }
-            buckets[month, default: []].append(row)
+            buckets[month, default: []].append(entry)
         }
         return buckets.keys.sorted(by: >).map { key in
-            MonthGroup(month: key, rows: (buckets[key] ?? []).sorted { $0.day > $1.day })
+            MonthGroup(month: key, entries: (buckets[key] ?? []).sorted { $0.day > $1.day })
         }
     }
 
-    private func nightRow(_ night: SleepNight) -> some View {
-        Button {
-            sheet = .edit(night.id)
-        } label: {
-            HStack(spacing: 14) {
-                dayLabel(night.day, tint: Ink.text)
+    @ViewBuilder
+    private func entryRows(_ entry: DayEntry) -> some View {
+        if entry.sessions.isEmpty {
+            gapRow(entry.day)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(entry.sessions.indices, id: \.self) { index in
+                    sessionRow(
+                        entry.sessions[index],
+                        day: entry.day,
+                        first: index == 0
+                    )
+                }
+                addRow(entry.day, total: entry.total, multiple: entry.sessions.count > 1)
+            }
+        }
+    }
 
-                if !typeSize.isAccessibilitySize {
-                    bar(night)
+    private func sessionRow(
+        _ session: SleepSession,
+        day: Date,
+        first: Bool
+    ) -> some View {
+        Button {
+            sheet = .edit(session.id)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(spacing: 0) {
+                    if first {
+                        Text(day.formatted(.dateTime.day()))
+                            .font(.pickupValue)
+                            .monospacedDigit()
+                            .foregroundStyle(Ink.text)
+                        Text(day.formatted(.dateTime.weekday(.narrow)))
+                            .font(.pickupMicro)
+                            .foregroundStyle(Ink.faded)
+                    }
+                }
+                .frame(minWidth: 30)
+
+                HStack(spacing: 6) {
+                    Image(systemName: session.kind.symbol)
+                        .font(.pickupMicro)
+                        .foregroundStyle(session.kind == .nap ? Color(hex: 0xFFC46B) : Ink.dim)
+                    Text(Fmt.span(session.bedtime, session.wake))
+                        .font(.pickupFootnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
 
-                Text(Fmt.compact(night.asleep))
+                if !typeSize.isAccessibilitySize {
+                    bar(session)
+                }
+
+                Text(Fmt.compact(session.asleep))
                     .font(.pickupFootnote)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
@@ -173,10 +227,10 @@ struct LogView: View {
 
                 if !typeSize.isAccessibilitySize {
                     HStack(spacing: 6) {
-                        if !night.note.isEmpty {
+                        if !session.note.isEmpty {
                             Image(systemName: "note.text")
                         }
-                        Image(systemName: night.source.symbol)
+                        Image(systemName: session.source.symbol)
                     }
                     .font(.pickupMicro)
                     .foregroundStyle(Ink.faded)
@@ -192,12 +246,12 @@ struct LogView: View {
 
     private func gapRow(_ day: Date) -> some View {
         Button {
-            sheet = .create(day)
+            sheet = .create(day, .night)
         } label: {
             HStack(spacing: 14) {
                 dayLabel(day, tint: Ink.faded)
 
-                Text("No night")
+                Text("No sleep")
                     .font(.pickupFootnote)
                     .foregroundStyle(Ink.faded)
 
@@ -217,6 +271,37 @@ struct LogView: View {
         .buttonStyle(.plain)
     }
 
+    /// A second session on a day is usually a nap, so both are one tap away.
+    private func addRow(_ day: Date, total: TimeInterval, multiple: Bool) -> some View {
+        Menu {
+            Button("Add a nap") { sheet = .create(day, .nap) }
+            Button("Add a night") { sheet = .create(day, .night) }
+        } label: {
+            HStack(spacing: 14) {
+                Color.clear.frame(width: 30, height: 1)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                    Text("Add another")
+                }
+                .font(.pickupCaption)
+                .foregroundStyle(Ink.faded)
+
+                Spacer(minLength: 0)
+
+                if multiple {
+                    Text("\(Fmt.compact(total)) total")
+                        .font(.pickupMicro)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.faded)
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(minHeight: Layout.minTarget)
+            .contentShape(Rectangle())
+        }
+    }
+
     private func dayLabel(_ day: Date, tint: Color) -> some View {
         VStack(spacing: 0) {
             Text(day.formatted(.dateTime.day()))
@@ -230,37 +315,37 @@ struct LogView: View {
         .frame(minWidth: 30)
     }
 
-    private func bar(_ night: SleepNight) -> some View {
+    private func bar(_ session: SleepSession) -> some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Ink.surface)
                     .frame(height: 6)
                 Capsule()
-                    .fill(night.hours < store.prefs.goalHours - 1.5 ? Glow.dawn : Glow.sleep)
-                    .frame(width: max(6, geo.size.width * fraction(night)), height: 6)
+                    .fill(session.hours < store.prefs.goalHours - 1.5 ? Glow.dawn : Glow.sleep)
+                    .frame(width: max(6, geo.size.width * fraction(session)), height: 6)
             }
             .frame(height: 6)
         }
         .frame(height: 6)
     }
 
-    private func fraction(_ night: SleepNight) -> CGFloat {
+    private func fraction(_ session: SleepSession) -> CGFloat {
         let scale = max(store.prefs.goalHours + 1, 1)
-        return CGFloat(min(1, night.hours / scale))
+        return CGFloat(min(1, session.hours / scale))
     }
 
-    private func undoBanner(_ night: SleepNight) -> some View {
+    private func undoBanner(_ session: SleepSession) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "trash")
                 .font(.pickupCaption)
                 .foregroundStyle(Ink.dim)
-            Text("Night deleted")
+            Text(session.kind == .nap ? "Nap deleted" : "Session deleted")
                 .font(.pickupFootnote)
                 .foregroundStyle(Ink.text)
             Spacer(minLength: 0)
             Button("Undo") {
-                store.restore(night)
+                store.restore(session)
                 clearUndo()
             }
             .font(.pickupHeadline)
@@ -278,7 +363,7 @@ struct LogView: View {
     // MARK: - Actions
 
     /// The + button offers last night when it is missing, since that is the gap
-    /// most often typed in, and otherwise opens tonight.
+    /// most often typed in, and otherwise opens today.
     private func add() {
         let calendar = Calendar.current
         let yesterday = calendar.date(
@@ -291,11 +376,11 @@ struct LogView: View {
             guard let yesterday else { return false }
             return calendar.isDate(candidate, inSameDayAs: yesterday)
         } ?? store.now
-        sheet = .create(day)
+        sheet = .create(day, .night)
     }
 
-    private func deletedNight(_ night: SleepNight) {
-        deleted = night
+    private func deletedSession(_ session: SleepSession) {
+        deleted = session
         undoWork?.cancel()
         undoWork = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 6 * 1_000_000_000)

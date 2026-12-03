@@ -44,7 +44,7 @@ final class HealthClient {
 
     /// Samples this app wrote are filtered out by `HealthIngest`, so a night it
     /// detected never returns labelled as Health data.
-    func nights(since start: Date) async throws -> [HealthNight] {
+    func sessions(since start: Date) async throws -> [HealthSession] {
         guard available, let sleepType else { throw HealthError.unavailable }
         let predicate = HKQuery.predicateForSamples(withStart: start, end: nil, options: [])
         let descriptor = HKSampleQueryDescriptor(
@@ -53,10 +53,10 @@ final class HealthClient {
         )
         // Sorted oldest first so clusters form in time order.
         let samples = try await descriptor.result(for: store)
-        return HealthIngest.nights(from: samples.map(Self.fact), ours: bundle)
+        return HealthIngest.sessions(from: samples.map(Self.fact), ours: bundle)
     }
 
-    func write(_ night: SleepNight) async throws {
+    func write(_ night: SleepSession) async throws {
         guard available, let sleepType else { throw HealthError.unavailable }
         // The external UUID is how the app finds and replaces its own samples
         // later, without storing Health identifiers on disk.

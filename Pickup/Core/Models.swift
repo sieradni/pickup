@@ -30,12 +30,17 @@ struct Stage: Codable, Hashable, Sendable {
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
 }
 
-struct SleepNight: Codable, Identifiable, Hashable, Sendable {
+/// One stretch of sleep: a night, or a nap. Several may share a wake day, so a
+/// day is a group of sessions rather than a single record.
+struct SleepSession: Codable, Identifiable, Hashable, Sendable {
     var id: UUID
     var bedtime: Date
     var wake: Date
     var asleep: TimeInterval
     var source: SleepSource
+    /// Night or nap. Decoded from the window for records stored before the
+    /// two were told apart, which were all nights.
+    var kind: SessionKind
     var stages: [Stage]
     var note: String
 
@@ -45,19 +50,22 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
         wake: Date,
         asleep: TimeInterval? = nil,
         source: SleepSource,
+        kind: SessionKind? = nil,
         stages: [Stage] = [],
         note: String = ""
     ) {
+        let window = max(0, wake.timeIntervalSince(bedtime))
         self.id = id
         self.bedtime = bedtime
         self.wake = wake
-        self.asleep = asleep ?? max(0, wake.timeIntervalSince(bedtime))
+        self.asleep = asleep ?? window
         self.source = source
+        self.kind = kind ?? SessionKind(window: window)
         self.stages = stages
         self.note = note
     }
 
-    /// Calendar day the night is filed under: the day you woke up.
+    /// Calendar day the session is filed under: the day you woke up.
     var day: Date { Calendar.current.startOfDay(for: wake) }
 
     var window: TimeInterval { max(0, wake.timeIntervalSince(bedtime)) }
@@ -69,13 +77,15 @@ struct SleepNight: Codable, Identifiable, Hashable, Sendable {
     var efficiency: Double { window > 0 ? min(1, asleep / window) : 0 }
 
     var hours: Double { asleep / 3600 }
+
+    var isNap: Bool { kind == .nap }
 }
 
 /// Decoding tolerates missing or unknown fields so a future release can add
-/// data without invalidating the nights already on disk.
-extension SleepNight {
+/// data without invalidating the sessions already on disk.
+extension SleepSession {
     private enum Key: String, CodingKey {
-        case id, bedtime, wake, asleep, source, stages, note
+        case id, bedtime, wake, asleep, source, kind, stages, note
     }
 
     init(from decoder: Decoder) throws {
@@ -84,7 +94,8 @@ extension SleepNight {
         let wak = try container.decode(Date.self, forKey: .wake)
 
         let measured = try? container.decodeIfPresent(TimeInterval.self, forKey: .asleep)
-        let kind = try? container.decodeIfPresent(SleepSource.self, forKey: .source)
+        let origin = try? container.decodeIfPresent(SleepSource.self, forKey: .source)
+        let kind = try? container.decodeIfPresent(SessionKind.self, forKey: .kind)
         let stages = (try? container.decodeIfPresent([Stage].self, forKey: .stages)) ?? []
         let note = (try? container.decodeIfPresent(String.self, forKey: .note)) ?? ""
 
@@ -93,7 +104,8 @@ extension SleepNight {
             bedtime: bed,
             wake: wak,
             asleep: measured ?? max(0, wak.timeIntervalSince(bed)),
-            source: kind ?? .pickup,
+            source: origin ?? .pickup,
+            kind: kind ?? SessionKind(window: max(0, wak.timeIntervalSince(bed))),
             stages: stages,
             note: note
         )
@@ -106,6 +118,7 @@ extension SleepNight {
         try container.encode(wake, forKey: .wake)
         try container.encode(asleep, forKey: .asleep)
         try container.encode(source, forKey: .source)
+        try container.encode(kind, forKey: .kind)
         try container.encode(stages, forKey: .stages)
         try container.encode(note, forKey: .note)
     }
@@ -117,12 +130,15 @@ struct Preferences: Codable, Equatable, Sendable {
     var healthWrite: Bool = true
     var haptics: Bool = true
     var motionRead: Bool = true
+
+    /// Naps found in motion history are recorded like any other session.
+    var napDetection: Bool = true
 }
 
 /// Every preference decodes on its own, so adding one never resets the rest.
 extension Preferences {
     private enum Key: String, CodingKey {
-        case goalHours, healthRead, healthWrite, haptics, motionRead
+        case goalHours, healthRead, healthWrite, haptics, motionRead, napDetection
     }
 
     init(from decoder: Decoder) throws {
@@ -132,6 +148,7 @@ extension Preferences {
         healthWrite = (try? container.decodeIfPresent(Bool.self, forKey: .healthWrite)) ?? true
         haptics = (try? container.decodeIfPresent(Bool.self, forKey: .haptics)) ?? true
         motionRead = (try? container.decodeIfPresent(Bool.self, forKey: .motionRead)) ?? true
+        napDetection = (try? container.decodeIfPresent(Bool.self, forKey: .napDetection)) ?? true
     }
 }
 

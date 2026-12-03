@@ -1,39 +1,47 @@
 import SwiftUI
 
-/// One editor for both a night that was detected and a night typed in by hand.
-/// Nothing reaches the store until Save, so a picker that is still being
-/// dragged cannot write half a night or churn Health.
+/// One editor for both a session that was detected and one typed in by hand:
+/// a night or a nap. Nothing reaches the store until Save, so a picker that is
+/// still being dragged cannot write half a session or churn Health.
 struct NightSheet: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .largeTitle) private var durationSize: CGFloat = 38
 
     let nightID: UUID?
-    let onDelete: ((SleepNight) -> Void)?
+    let onDelete: ((SleepSession) -> Void)?
 
     @State private var draft: NightDraft
     @State private var loaded = false
     @State private var issue: DraftIssue?
     @State private var confirmingReplace = false
 
-    init(nightID: UUID?, day: Date = Date(), onDelete: ((SleepNight) -> Void)? = nil) {
+    init(
+        nightID: UUID?,
+        day: Date = Date(),
+        kind: SessionKind = .night,
+        now: Date = Date(),
+        onDelete: ((SleepSession) -> Void)? = nil
+    ) {
         self.nightID = nightID
         self.onDelete = onDelete
-        _draft = State(initialValue: NightDraft.blank(for: day))
+        _draft = State(
+            initialValue: kind == .nap ? NightDraft.nap(for: day, now: now) : NightDraft.blank(for: day, now: now)
+        )
     }
 
-    private var validation: DraftIssue? { draft.validate(in: store.nights) }
+    private var validation: DraftIssue? { draft.validate(in: store.sessions) }
 
     private var notice: DraftIssue? {
         if let issue { return issue }
-        if let validation, validation != .dayTaken { return validation }
+        if let validation, validation != .overlapsExisting { return validation }
         return nil
     }
 
-    /// A day already in use is savable: Save asks before replacing it.
+    /// A window already covered is savable: Save asks before replacing it.
     private var canSave: Bool {
         guard let validation else { return true }
-        return validation == .dayTaken
+        return validation == .overlapsExisting
     }
 
     var body: some View {
@@ -56,7 +64,7 @@ struct NightSheet: View {
                 }
                 .scrollIndicators(.hidden)
             }
-            .navigationTitle(nightID == nil ? "New night" : "Night")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -80,13 +88,18 @@ struct NightSheet: View {
         .onAppear(perform: load)
         .onChange(of: draft) { _, _ in issue = nil }
         .confirmationDialog(
-            "A night is already filed on that day. Replace it?",
+            "Another session covers that time. Replace it?",
             isPresented: $confirmingReplace,
             titleVisibility: .visible
         ) {
             Button("Replace", role: .destructive) { commit(replacing: true) }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private var title: String {
+        if nightID != nil { return draft.kind.title }
+        return draft.kind == .nap ? "New nap" : "New night"
     }
 
     // MARK: - Summary
@@ -105,9 +118,14 @@ struct NightSheet: View {
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
             }
-            Text(draft.day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
+            HStack(spacing: 6) {
+                Image(systemName: draft.kind.symbol)
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded)
+                Text(draft.day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.dim)
+            }
             stageBar
             HStack(spacing: 0) {
                 metric(Fmt.duration(draft.window), caption: "in bed")
@@ -179,6 +197,8 @@ struct NightSheet: View {
 
     private var form: some View {
         VStack(spacing: 0) {
+            kindRow
+            divider
             dayRow
             divider
             timeRow(
@@ -210,18 +230,46 @@ struct NightSheet: View {
         )
     }
 
+    private var kindRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: draft.kind.symbol)
+                .font(.pickupCaption)
+                .foregroundStyle(Ink.dim)
+                .frame(width: 18)
+            Text("Kind")
+                .font(.pickupLabel)
+                .foregroundStyle(Ink.text)
+            Spacer()
+            Picker(
+                "Kind",
+                selection: Binding(
+                    get: { draft.kind },
+                    set: { draft.setKind($0) }
+                )
+            ) {
+                Text("Night").tag(SessionKind.night)
+                Text("Nap").tag(SessionKind.nap)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 160)
+            .tint(Ink.accent)
+        }
+        .padding(.vertical, 4)
+        .frame(minHeight: Layout.rowHeight)
+    }
+
     private var dayRow: some View {
         HStack(spacing: 12) {
             Image(systemName: "calendar")
                 .font(.pickupCaption)
                 .foregroundStyle(Ink.dim)
                 .frame(width: 18)
-            Text("Night of")
+            Text("Wake day")
                 .font(.pickupLabel)
                 .foregroundStyle(Ink.text)
             Spacer()
             DatePicker(
-                "Night of",
+                "Wake day",
                 selection: Binding(
                     get: { draft.day },
                     set: { draft.shiftDay(to: $0) }
@@ -401,7 +449,7 @@ struct NightSheet: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "trash")
-                Text("Delete")
+                Text(draft.kind == .nap ? "Delete nap" : "Delete session")
             }
             .font(.pickupFootnote)
             .foregroundStyle(Ink.danger)
@@ -421,15 +469,15 @@ struct NightSheet: View {
         guard !loaded else { return }
         loaded = true
         guard let nightID else { return }
-        guard let night = store.night(nightID) else {
+        guard let session = store.session(nightID) else {
             dismiss()
             return
         }
-        draft = NightDraft(night: night)
+        draft = NightDraft(night: session)
     }
 
     private func save() {
-        guard validation != .dayTaken else {
+        guard validation != .overlapsExisting else {
             confirmingReplace = true
             return
         }
@@ -437,7 +485,7 @@ struct NightSheet: View {
     }
 
     private func commit(replacing: Bool) {
-        switch store.save(draft, replacingSameDay: replacing) {
+        switch store.save(draft, replacingOverlap: replacing) {
         case .saved:
             dismiss()
         case .conflict:

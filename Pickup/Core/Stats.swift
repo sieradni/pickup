@@ -22,6 +22,10 @@ enum Fmt {
         date.formatted(date: .omitted, time: .shortened)
     }
 
+    static func span(_ start: Date, _ end: Date) -> String {
+        "\(clock(start))–\(clock(end))"
+    }
+
     static func goal(_ hours: Double) -> String {
         let total = Int((hours * 60).rounded())
         let h = total / 60
@@ -36,18 +40,36 @@ enum Fmt {
 }
 
 enum Stats {
-    /// Nights whose wake day falls inside the trailing window, newest first.
-    static func window(_ nights: [SleepNight], days: Int, now: Date = Date()) -> [SleepNight] {
+    /// Sessions whose wake day falls inside the trailing window, newest first.
+    static func window(_ sessions: [SleepSession], days: Int, now: Date = Date()) -> [SleepSession] {
         let cal = Calendar.current
         guard let start = cal.date(byAdding: .day, value: -(days - 1), to: cal.startOfDay(for: now)) else {
-            return nights
+            return sessions
         }
-        return nights.filter { $0.day >= start }
+        return sessions.filter { $0.day >= start }
     }
 
-    static func average(_ nights: [SleepNight]) -> TimeInterval {
-        guard !nights.isEmpty else { return 0 }
-        return nights.reduce(0) { $0 + $1.asleep } / Double(nights.count)
+    static func average(_ sessions: [SleepSession]) -> TimeInterval {
+        guard !sessions.isEmpty else { return 0 }
+        return sessions.reduce(0) { $0 + $1.asleep } / Double(sessions.count)
+    }
+
+    /// Wake days inside the trailing window, newest first, with their sessions
+    /// folded into one total. This is what a day of sleep actually was.
+    static func dayTotals(_ sessions: [SleepSession], days span: Int, now: Date = Date()) -> [SleepDay] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        guard let start = cal.date(byAdding: .day, value: -(span - 1), to: today) else {
+            return SleepDays.group(sessions)
+        }
+        return SleepDays.group(sessions).filter { $0.day >= start && $0.day <= today }
+    }
+
+    /// Mean sleep per day, naps included, which is the number a goal is about.
+    static func dailyAverage(_ sessions: [SleepSession], days span: Int, now: Date = Date()) -> TimeInterval {
+        let totals = dayTotals(sessions, days: span, now: now)
+        guard !totals.isEmpty else { return 0 }
+        return totals.reduce(0) { $0 + $1.asleep } / Double(totals.count)
     }
 
     static func averageDate(_ dates: [Date]) -> Date? {
@@ -82,8 +104,18 @@ enum Stats {
     }
 
     /// The wake time this pattern keeps returning to; the probe aims at it.
-    static func typicalWake(_ nights: [SleepNight], sample: Int = 14) -> Date? {
-        medianDate(Array(nights.prefix(sample)).map(\.wake))
+    /// Naps are left out: an afternoon nap is not a wake the night follows.
+    static func typicalWake(_ sessions: [SleepSession], sample: Int = 14) -> Date? {
+        let nights = sessions.filter { $0.kind == .night }
+        return medianDate(Array(nights.prefix(sample)).map(\.wake))
+    }
+
+    static func nightSessions(_ sessions: [SleepSession]) -> [SleepSession] {
+        sessions.filter { $0.kind == .night }
+    }
+
+    static func napSessions(_ sessions: [SleepSession]) -> [SleepSession] {
+        sessions.filter { $0.kind == .nap }
     }
 
     /// Sleep Regularity Index (Phillips et al. 2017): of the 5-minute epochs in
@@ -91,8 +123,8 @@ enum Stats {
     /// 24 hours earlier. 100 is an identical day and 0 is chance; below chance
     /// would read as nonsense on screen, so the result is clamped at zero.
     /// Unlike a bedtime deviation it does not assume a night shape, so split
-    /// and shifted schedules still score.
-    static func sri(_ nights: [SleepNight], days span: Int = 14, now: Date = Date()) -> Double? {
+    /// sleeps, naps and shifted schedules still score.
+    static func sri(_ sessions: [SleepSession], days span: Int = 14, now: Date = Date()) -> Double? {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         guard let first = calendar.date(byAdding: .day, value: -(span - 1), to: today) else { return nil }
@@ -102,14 +134,16 @@ enum Stats {
         var asleep = [Bool](repeating: false, count: total)
         var recorded = [Bool](repeating: false, count: span + 1)
 
-        for night in nights where night.wake > first {
-            let offset = calendar.dateComponents([.day], from: first, to: night.day).day ?? -1
+        for session in sessions where session.wake > first {
+            let offset = calendar.dateComponents([.day], from: first, to: session.day).day ?? -1
             guard offset >= 0, offset <= span else { continue }
-            recorded[offset] = true
+            // A day's evening is only measured when a night ended it; a nap on
+            // its own says nothing about the hours after it.
+            if session.kind == .night { recorded[offset] = true }
             guard offset < span else { continue }
 
-            mark(&asleep, total, first, night.bedtime, night.bedtime.addingTimeInterval(night.asleep), true)
-            for stage in night.stages where stage.kind == .awake {
+            mark(&asleep, total, first, session.bedtime, session.bedtime.addingTimeInterval(session.asleep), true)
+            for stage in session.stages where stage.kind == .awake {
                 mark(&asleep, total, first, stage.start, stage.end, false)
             }
         }
@@ -153,35 +187,50 @@ enum Stats {
     }
 
     /// Share of the trailing days that carry a night at all, so a gap left by a
-    /// missing manual entry reads as missing rather than as a short night.
-    static func coverage(_ nights: [SleepNight], days span: Int, now: Date = Date()) -> Double? {
+    /// missing manual entry reads as missing rather than as a short night. A
+    /// day with only naps is not a logged night.
+    static func coverage(_ sessions: [SleepSession], days span: Int, now: Date = Date()) -> Double? {
         let window = days(span, now: now)
         guard !window.isEmpty else { return nil }
         let calendar = Calendar.current
-        let recorded = Set(nights.map { calendar.startOfDay(for: $0.day) })
+        let recorded = Set(
+            sessions
+                .filter { $0.kind == .night }
+                .map { calendar.startOfDay(for: $0.day) }
+        )
         let hits = window.reduce(0) { $0 + (recorded.contains(calendar.startOfDay(for: $1)) ? 1 : 0) }
         return Double(hits) / Double(window.count)
     }
 
-    /// Time asleep over time in bed, which only differs from 100% when a night
+    /// Time asleep over time in bed, which only differs from 100% when a session
     /// had its window and its sleep entered separately.
-    static func efficiency(_ nights: [SleepNight]) -> Double? {
-        let window = nights.reduce(0.0) { $0 + $1.window }
+    static func efficiency(_ sessions: [SleepSession]) -> Double? {
+        let window = sessions.reduce(0.0) { $0 + $1.window }
         guard window > 0 else { return nil }
-        let asleep = nights.reduce(0.0) { $0 + $1.asleep }
+        let asleep = sessions.reduce(0.0) { $0 + $1.asleep }
         return min(1, max(0, asleep / window))
     }
 
-    static func debt(_ nights: [SleepNight], goalHours: Double, days: Int) -> TimeInterval {
-        let recent = Array(nights.prefix(days))
-        guard !recent.isEmpty else { return 0 }
+    /// Hours owed against the goal, counted per day so a nap pays part of the
+    /// day back instead of being ignored.
+    static func debt(
+        _ sessions: [SleepSession],
+        goalHours: Double,
+        days: Int,
+        now: Date = Date()
+    ) -> TimeInterval {
+        let totals = dayTotals(sessions, days: days, now: now)
+        guard !totals.isEmpty else { return 0 }
         let target = goalHours * 3600
-        return recent.reduce(0) { $0 + max(0, target - $1.asleep) }
+        return totals.reduce(0) { $0 + max(0, target - $1.asleep) }
     }
 
-    /// Averaged shape of the nights that carry stage samples.
-    static func shape(_ nights: [SleepNight]) -> ShapeSummary? {
-        let shapes = nights.compactMap { NightShape($0) }
+    /// Averaged shape of the nights that carry stage samples. Naps are left
+    /// out: a doze is not a night's architecture.
+    static func shape(_ sessions: [SleepSession]) -> ShapeSummary? {
+        let shapes = sessions
+            .filter { $0.kind == .night }
+            .compactMap { NightShape($0) }
         guard !shapes.isEmpty else { return nil }
         let count = Double(shapes.count)
         return ShapeSummary(
@@ -200,7 +249,7 @@ struct NightShape {
     /// Share of sleep spent in deep sleep.
     var deep: Double
 
-    init?(_ night: SleepNight) {
+    init?(_ night: SleepSession) {
         let stages = night.stages.filter { $0.duration >= 60 }
         let sleep = stages.filter { $0.kind != .awake }
         guard let onsetDate = sleep.map(\.start).min() else { return nil }
@@ -241,8 +290,8 @@ struct Insight: Identifiable, Hashable {
 }
 
 enum Insights {
-    static func build(_ nights: [SleepNight], goalHours: Double) -> [Insight] {
-        let recent = Array(nights.prefix(30))
+    static func build(_ sessions: [SleepSession], goalHours: Double, now: Date = Date()) -> [Insight] {
+        let recent = Array(Stats.nightSessions(sessions).prefix(30))
         var result: [Insight] = []
 
         let lateCutoff = 1 * 60.0  // 01:00
@@ -285,7 +334,7 @@ enum Insights {
             }
         }
 
-        let debt = Stats.debt(nights, goalHours: goalHours, days: 7)
+        let debt = Stats.debt(sessions, goalHours: goalHours, days: 7, now: now)
         if debt >= 2 * 3600 {
             result.append(
                 Insight(
@@ -297,8 +346,9 @@ enum Insights {
             )
         }
 
-        let best = recent.max { $0.asleep < $1.asleep }
-        if let best, best.asleep >= TimeInterval(goalHours) * 3600, recent.count >= 5 {
+        let totals = Stats.dayTotals(sessions, days: 30, now: now)
+        let best = totals.max { $0.asleep < $1.asleep }
+        if let best, best.asleep >= TimeInterval(goalHours) * 3600, totals.count >= 5 {
             result.append(
                 Insight(
                     id: "best",
@@ -307,6 +357,21 @@ enum Insights {
                     label: best.day.formatted(.dateTime.weekday(.abbreviated))
                 )
             )
+        }
+
+        let naps = Stats.napSessions(Stats.window(sessions, days: 7, now: now))
+        if !naps.isEmpty {
+            let daily = naps.reduce(0) { $0 + $1.asleep } / 7
+            if daily >= 10 * 60 {
+                result.append(
+                    Insight(
+                        id: "naps",
+                        symbol: "sun.horizon.fill",
+                        value: Fmt.duration(daily),
+                        label: "naps a day"
+                    )
+                )
+            }
         }
 
         if recent.count >= 9 {

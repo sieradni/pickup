@@ -50,22 +50,34 @@ struct SleepRing: View {
     }
 }
 
+/// One bar per day, height by sleep total, so a night and its naps are read as
+/// a single day rather than as separate nights.
 struct NightStrip: View {
-    var nights: [SleepNight]
+    var days: [SleepDay]
     var goal: Double
 
     var body: some View {
         GeometryReader { geo in
-            let ordered = Array(nights.prefix(28).reversed())
+            let ordered = Array(days.prefix(28).reversed())
             let peak = max(goal, ordered.map(\.hours).max() ?? goal) * 1.02
             let unit = geo.size.height / CGFloat(peak)
 
             HStack(alignment: .bottom, spacing: 5) {
-                ForEach(ordered) { night in
+                ForEach(ordered) { day in
                     Capsule()
-                        .fill(night.hours < goal - 1.5 ? Glow.dawn : Glow.sleep)
-                        .frame(height: max(4, CGFloat(night.hours) * unit))
+                        .fill(day.hours < goal - 1.5 ? Glow.dawn : Glow.sleep)
+                        .frame(height: max(4, CGFloat(day.hours) * unit))
                         .frame(maxWidth: .infinity)
+                        .overlay(alignment: .bottom) {
+                            if day.naps.isEmpty {
+                                Color.clear
+                            } else {
+                                Circle()
+                                    .fill(Ink.text.opacity(0.55))
+                                    .frame(width: 3, height: 3)
+                                    .offset(y: -4)
+                            }
+                        }
                 }
             }
             .frame(height: geo.size.height, alignment: .bottom)
@@ -79,14 +91,15 @@ struct NightStrip: View {
     }
 }
 
-/// One slot per day rather than per night, so a day with nothing on it reads
-/// as a gap instead of closing ranks with its neighbours.
+/// One slot per day rather than per session, so a day with nothing on it reads
+/// as a gap instead of closing ranks with its neighbours. Every session of a
+/// day is drawn at its own clock time, which is what makes naps visible.
 struct NightsTimeline: View {
-    var nights: [SleepNight]
+    var sessions: [SleepSession]
     var goal: Double
     var span: Int = 30
     var now: Date = Date()
-    var onSelect: ((SleepNight) -> Void)? = nil
+    var onSelect: ((SleepSession) -> Void)? = nil
 
     private let anchor: Double = 18
     private let hours: Double = 18
@@ -107,7 +120,7 @@ struct NightsTimeline: View {
                         let slot = width / CGFloat(max(days.count, 1))
                         let index = Int((value.location.x - gutter) / slot)
                         guard index >= 0, index < days.count else { return }
-                        guard let selected = self.night(on: days[index]) else { return }
+                        guard let selected = self.session(on: days[index], at: value.location.y, height: geo.size.height) else { return }
                         onSelect(selected)
                     }
             )
@@ -115,8 +128,30 @@ struct NightsTimeline: View {
         .frame(height: 208)
     }
 
-    private func night(on day: Date) -> SleepNight? {
-        nights.first { Calendar.current.isDate($0.day, inSameDayAs: day) }
+    private func entries(on day: Date) -> [SleepSession] {
+        let calendar = Calendar.current
+        return sessions
+            .filter { calendar.isDate($0.day, inSameDayAs: day) }
+            .sorted { $0.bedtime < $1.bedtime }
+    }
+
+    /// The session nearest the tap, so a night and a nap on the same day are
+    /// each reachable.
+    private func session(on day: Date, at y: CGFloat, height: CGFloat) -> SleepSession? {
+        let found = entries(on: day)
+        guard !found.isEmpty else { return nil }
+        let tapped = Double(y / max(1, height)) * hours + anchor
+        return found.min { first, second in
+            distance(first, tapped) < distance(second, tapped)
+        }
+    }
+
+    private func distance(_ session: SleepSession, _ hour: Double) -> Double {
+        let start = Stats.minuteOfNight(session.bedtime) / 60
+        let end = start + session.window / 3600
+        if hour < start { return start - hour }
+        if hour > end { return hour - end }
+        return 0
     }
 
     private func draw(_ context: inout GraphicsContext, size: CGSize, days: [Date]) {
@@ -143,34 +178,38 @@ struct NightsTimeline: View {
 
         for (index, day) in days.enumerated() {
             let x = gutter + slot * (CGFloat(index) + 0.5)
-            guard let entry = self.night(on: day) else {
+            let found = entries(on: day)
+            guard !found.isEmpty else {
                 var tick = Path()
                 tick.move(to: CGPoint(x: x, y: size.height * 0.46))
                 tick.addLine(to: CGPoint(x: x, y: size.height * 0.54))
                 context.stroke(tick, with: .color(Ink.faded.opacity(0.4)), lineWidth: 1.5)
                 continue
             }
-            let start = Stats.minuteOfNight(entry.bedtime) / 60
-            let from = min(max(0, start), hours - 0.2)
-            let to = min(hours, from + max(0.25, entry.window / 3600))
-            let top = size.height * CGFloat(from / hours)
-            let bottom = size.height * CGFloat(to / hours)
-            let rect = CGRect(
-                x: x - barWidth / 2,
-                y: top,
-                width: barWidth,
-                height: max(3, bottom - top)
-            )
-            context.fill(
-                Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                with: .color(tint(entry))
-            )
+            for entry in found {
+                let start = Stats.minuteOfNight(entry.bedtime) / 60
+                let from = min(max(0, start), hours - 0.2)
+                let to = min(hours, from + max(0.25, entry.window / 3600))
+                let top = size.height * CGFloat(from / hours)
+                let bottom = size.height * CGFloat(to / hours)
+                let rect = CGRect(
+                    x: x - barWidth / 2,
+                    y: top,
+                    width: barWidth,
+                    height: max(3, bottom - top)
+                )
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: barWidth / 2),
+                    with: .color(tint(entry))
+                )
+            }
         }
     }
 
-    private func tint(_ night: SleepNight) -> Color {
-        if night.hours < goal - 1.5 { return Color(hex: 0xFF8A6B) }
-        if night.hours < goal - 0.5 { return Color(hex: 0x9A7BFF) }
+    private func tint(_ session: SleepSession) -> Color {
+        if session.kind == .nap { return Color(hex: 0xFFC46B) }
+        if session.hours < goal - 1.5 { return Color(hex: 0xFF8A6B) }
+        if session.hours < goal - 0.5 { return Color(hex: 0x9A7BFF) }
         return Color(hex: 0x6E7BFF)
     }
 }

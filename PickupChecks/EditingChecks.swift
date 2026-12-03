@@ -30,6 +30,7 @@ final class EditingChecks: XCTestCase {
         XCTAssertEqual(blank.wake, at(0, 7))
         XCTAssertEqual(blank.asleep, blank.window, accuracy: 1)
         XCTAssertEqual(blank.source, .manual)
+        XCTAssertEqual(blank.kind, .night)
         XCTAssertNil(blank.id)
     }
 
@@ -56,146 +57,201 @@ final class EditingChecks: XCTestCase {
         XCTAssertLessThanOrEqual(blank.window, NightDraft.longest)
     }
 
+    // MARK: - Naps
+
+    func testNapDraftIsShortAndPinnedToNap() {
+        let nap = NightDraft.nap(for: at(1, 0), now: at(1, 20))
+        XCTAssertEqual(nap.kind, .nap)
+        XCTAssertTrue(nap.kindPinned)
+        XCTAssertEqual(nap.wake, at(1, 14))
+        XCTAssertEqual(nap.window, NightDraft.napLength, accuracy: 1)
+        XCTAssertNil(nap.validate(in: [], now: at(1, 20)))
+    }
+
+    func testNapDraftBeforeTheAfternoonEndsNow() {
+        let nap = NightDraft.nap(for: at(0, 0), now: at(0, 10, 15))
+        XCTAssertEqual(nap.wake, at(0, 10, 15))
+        XCTAssertEqual(nap.window, NightDraft.napLength, accuracy: 1)
+        XCTAssertEqual(nap.kind, .nap)
+        XCTAssertNil(nap.validate(in: [], now: at(0, 10, 15)))
+    }
+
+    /// The whole point: a day can hold a night and a nap.
+    func testANapMayShareTheDayWithItsNight() {
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
+        let nap = NightDraft.nap(for: at(1, 0), now: at(1, 20))
+
+        XCTAssertEqual(nap.day, night.day)
+        XCTAssertNil(nap.validate(in: [night], now: at(1, 20)))
+        XCTAssertEqual(nap.night(existing: nil).kind, .nap)
+    }
+
+    func testANapCannotCoverTheNight() {
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
+        let dawn = NightDraft(bedtime: at(1, 6), wake: at(1, 6, 30), kind: .nap)
+        XCTAssertEqual(dawn.validate(in: [night], now: at(1, 12)), .overlapsExisting)
+    }
+
     // MARK: - Window and sleep
 
     func testShrinkingTheWindowClampsAnUnmeasuredSleep() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7))
-        let before = night.window
-        night.moveWake(by: -3 * 3600)
-        XCTAssertEqual(night.window, before - 3 * 3600, accuracy: 1)
-        XCTAssertEqual(night.asleep, night.window, accuracy: 1)
+        var session = draft(bed: at(0, 23), wake: at(1, 7))
+        let before = session.window
+        session.moveWake(by: -3 * 3600)
+        XCTAssertEqual(session.window, before - 3 * 3600, accuracy: 1)
+        XCTAssertEqual(session.asleep, session.window, accuracy: 1)
     }
 
     func testShrinkingTheWindowKeepsAMeasuredSleep() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7), asleep: 6 * 3600)
-        let before = night.window
-        night.moveWake(by: -5 * 3600)
-        XCTAssertEqual(night.window, before - 5 * 3600, accuracy: 1)
-        XCTAssertEqual(night.asleep, min(6 * 3600, night.window), accuracy: 1)
+        var session = draft(bed: at(0, 23), wake: at(1, 7), asleep: 6 * 3600)
+        let before = session.window
+        session.moveWake(by: -5 * 3600)
+        XCTAssertEqual(session.window, before - 5 * 3600, accuracy: 1)
+        XCTAssertEqual(session.asleep, min(6 * 3600, session.window), accuracy: 1)
     }
 
     func testMovingBedKeepsSleepAndReportsTheAwakeTime() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7), asleep: 7 * 3600)
-        let before = night.window
-        night.moveBed(by: -30 * 60)
-        XCTAssertEqual(night.window, before + 30 * 60, accuracy: 1)
-        XCTAssertEqual(night.asleep, 7 * 3600, accuracy: 1)
-        XCTAssertEqual(night.awake, night.window - night.asleep, accuracy: 1)
-        XCTAssertEqual(night.efficiency, 7.0 / (before / 3600 + 0.5), accuracy: 0.0001)
+        var session = draft(bed: at(0, 23), wake: at(1, 7), asleep: 7 * 3600)
+        let before = session.window
+        session.moveBed(by: -30 * 60)
+        XCTAssertEqual(session.window, before + 30 * 60, accuracy: 1)
+        XCTAssertEqual(session.asleep, 7 * 3600, accuracy: 1)
+        XCTAssertEqual(session.awake, session.window - session.asleep, accuracy: 1)
+        XCTAssertEqual(session.efficiency, 7.0 / (before / 3600 + 0.5), accuracy: 0.0001)
     }
 
     func testSleepCannotExceedTheWindow() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7), asleep: 4 * 3600)
-        night.setSlept(10 * 3600)
-        XCTAssertEqual(night.asleep, night.window, accuracy: 1)
-        night.setSlept(-600)
-        XCTAssertEqual(night.asleep, 0, accuracy: 1)
+        var session = draft(bed: at(0, 23), wake: at(1, 7), asleep: 4 * 3600)
+        session.setSlept(10 * 3600)
+        XCTAssertEqual(session.asleep, session.window, accuracy: 1)
+        session.setSlept(-600)
+        XCTAssertEqual(session.asleep, 0, accuracy: 1)
     }
 
     func testWindowSetterMovesTheWake() {
-        var night = draft(bed: at(0, 22), wake: at(1, 6))
-        night.setWindow(hours: 7.5)
-        XCTAssertEqual(night.wake, at(1, 5, 30))
-        XCTAssertEqual(night.asleep, 7.5 * 3600, accuracy: 1)
+        var session = draft(bed: at(0, 22), wake: at(1, 6))
+        session.setWindow(hours: 7.5)
+        XCTAssertEqual(session.wake, at(1, 5, 30))
+        XCTAssertEqual(session.asleep, 7.5 * 3600, accuracy: 1)
+    }
+
+    func testAnUnpinnedKindFollowsTheWindowAndAPinnedOneDoesNot() {
+        var session = draft(bed: at(0, 22), wake: at(1, 6))
+        XCTAssertEqual(session.kind, .night)
+        session.moveWake(by: -6 * 3600)
+        XCTAssertEqual(session.kind, .nap)
+
+        var nap = NightDraft.nap(for: at(1, 0), now: at(1, 20))
+        nap.setWindow(hours: 8)
+        XCTAssertEqual(nap.kind, .nap)
     }
 
     // MARK: - Another day
 
     func testShiftDayKeepsTheClockTimes() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7))
-        night.shiftDay(to: at(4, 12))
-        XCTAssertEqual(night.wake, at(4, 7))
-        XCTAssertEqual(night.bedtime, at(3, 23))
-        XCTAssertEqual(night.day, calendar.startOfDay(for: at(4, 0)))
+        var session = draft(bed: at(0, 23), wake: at(1, 7))
+        session.shiftDay(to: at(4, 12))
+        XCTAssertEqual(session.wake, at(4, 7))
+        XCTAssertEqual(session.bedtime, at(3, 23))
+        XCTAssertEqual(session.day, calendar.startOfDay(for: at(4, 0)))
     }
 
     func testShiftDayByMovesForwardThenBack() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7))
-        night.shiftDay(by: -1)
-        XCTAssertEqual(night.wake, at(0, 7))
-        XCTAssertEqual(night.bedtime, at(-1, 23))
-        night.shiftDay(by: 1)
-        XCTAssertEqual(night.wake, at(1, 7))
+        var session = draft(bed: at(0, 23), wake: at(1, 7))
+        session.shiftDay(by: -1)
+        XCTAssertEqual(session.wake, at(0, 7))
+        XCTAssertEqual(session.bedtime, at(-1, 23))
+        session.shiftDay(by: 1)
+        XCTAssertEqual(session.wake, at(1, 7))
     }
 
     // MARK: - Validation
 
     func testFutureWakeIsRejected() {
-        let night = draft(bed: at(0, 23), wake: at(1, 7))
-        XCTAssertEqual(night.validate(in: [], now: at(0, 12)), .wakeInFuture)
+        let session = draft(bed: at(0, 23), wake: at(1, 7))
+        XCTAssertEqual(session.validate(in: [], now: at(0, 12)), .wakeInFuture)
     }
 
     func testShortAndLongWindowsAreRejected() {
-        let short = draft(bed: at(0, 23), wake: at(0, 23, 30))
+        let short = draft(bed: at(0, 23), wake: at(0, 23, 10))
         XCTAssertEqual(short.validate(in: [], now: at(1, 12)), .windowTooShort)
 
         let long = draft(bed: at(0, 12), wake: at(1, 12, 30))
         XCTAssertEqual(long.validate(in: [], now: at(2, 12)), .windowTooLong)
     }
 
-    func testTakenDayIsAConflictButTheNightItselfIsNot() {
-        let existing = SleepNight(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
+    func testOverlappingSessionIsAConflictButItsOwnTimesAreNot() {
+        let existing = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
         let fresh = draft(bed: at(0, 22), wake: at(1, 6))
-        XCTAssertEqual(fresh.validate(in: [existing], now: at(1, 12)), .dayTaken)
+        XCTAssertEqual(fresh.validate(in: [existing], now: at(1, 12)), .overlapsExisting)
 
         var same = NightDraft(night: existing)
         same.moveWake(by: 15 * 60)
         XCTAssertNil(same.validate(in: [existing], now: at(1, 12)))
     }
 
-    func testSavedDraftBecomesACompleteNight() {
-        var night = draft(bed: at(0, 23), wake: at(1, 7), asleep: 6 * 3600)
-        night.note = "woke at 3 for an hour"
-        let saved = night.night(existing: nil)
+    func testSavedDraftBecomesACompleteSession() {
+        var session = draft(bed: at(0, 23), wake: at(1, 7), asleep: 6 * 3600)
+        session.note = "woke at 3 for an hour"
+        let saved = session.night(existing: nil)
         XCTAssertEqual(saved.bedtime, at(0, 23))
         XCTAssertEqual(saved.wake, at(1, 7))
         XCTAssertEqual(saved.asleep, 6 * 3600, accuracy: 1)
         XCTAssertEqual(saved.note, "woke at 3 for an hour")
         XCTAssertEqual(saved.source, .manual)
+        XCTAssertEqual(saved.kind, .night)
         XCTAssertEqual(saved.day, calendar.startOfDay(for: at(1, 0)))
     }
 
     // MARK: - Notes on disk
 
-    func testNoteRoundTripsAndOlderNightsDecodeEmpty() throws {
-        let night = SleepNight(
+    func testNoteRoundTripsAndOlderSessionsDecodeEmpty() throws {
+        let session = SleepSession(
             bedtime: at(0, 23),
             wake: at(1, 7),
             source: .manual,
             note: "travel"
         )
-        let data = try JSONEncoder().encode(night)
-        let decoded = try JSONDecoder().decode(SleepNight.self, from: data)
+        let data = try JSONEncoder().encode(session)
+        let decoded = try JSONDecoder().decode(SleepSession.self, from: data)
         XCTAssertEqual(decoded.note, "travel")
-        XCTAssertEqual(decoded.asleep, night.asleep, accuracy: 1)
+        XCTAssertEqual(decoded.kind, .night)
+        XCTAssertEqual(decoded.asleep, session.asleep, accuracy: 1)
 
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         object.removeValue(forKey: "note")
+        object.removeValue(forKey: "kind")
         let legacy = try JSONDecoder().decode(
-            SleepNight.self,
+            SleepSession.self,
             from: JSONSerialization.data(withJSONObject: object)
         )
         XCTAssertEqual(legacy.note, "")
+        XCTAssertEqual(legacy.kind, .night)
     }
 
-    // MARK: - Analysis of typed-in nights
+    // MARK: - Analysis of typed-in sessions
 
     func testCoverageCountsDaysWithoutNights() {
-        let nights = (1...3).map { offset in
-            SleepNight(bedtime: at(-offset, 23), wake: at(1 - offset, 7), source: .manual)
+        let sessions = (1...3).map { offset in
+            SleepSession(bedtime: at(-offset, 23), wake: at(1 - offset, 7), source: .manual)
         }
-        let coverage = Stats.coverage(nights, days: 30, now: at(0, 12))
+        let coverage = Stats.coverage(sessions, days: 30, now: at(0, 12))
         XCTAssertEqual(coverage ?? -1, 3.0 / 30.0, accuracy: 0.0001)
-        XCTAssertNil(Stats.coverage(nights, days: 0, now: at(0, 12)))
+        XCTAssertNil(Stats.coverage(sessions, days: 0, now: at(0, 12)))
+    }
+
+    func testCoverageDoesNotCountADayWithOnlyANap() {
+        let nap = SleepSession(bedtime: at(0, 13), wake: at(0, 14), source: .manual)
+        XCTAssertEqual(Stats.coverage([nap], days: 1, now: at(0, 20)) ?? -1, 0, accuracy: 0.0001)
     }
 
     func testEfficiencyFollowsTheEditedWindow() {
-        let nights = [
-            SleepNight(bedtime: at(0, 23), wake: at(1, 7), asleep: 6 * 3600, source: .manual),
-            SleepNight(bedtime: at(1, 23), wake: at(2, 7), asleep: 8 * 3600, source: .manual)
+        let sessions = [
+            SleepSession(bedtime: at(0, 23), wake: at(1, 7), asleep: 6 * 3600, source: .manual),
+            SleepSession(bedtime: at(1, 23), wake: at(2, 7), asleep: 8 * 3600, source: .manual)
         ]
-        let expected = (6 * 3600.0 + 8 * 3600.0) / (nights[0].window + nights[1].window)
-        XCTAssertEqual(Stats.efficiency(nights) ?? -1, expected, accuracy: 0.0001)
+        let expected = (6 * 3600.0 + 8 * 3600.0) / (sessions[0].window + sessions[1].window)
+        XCTAssertEqual(Stats.efficiency(sessions) ?? -1, expected, accuracy: 0.0001)
         XCTAssertNil(Stats.efficiency([]))
     }
 
@@ -204,5 +260,29 @@ final class EditingChecks: XCTestCase {
         XCTAssertEqual(days.count, 3)
         XCTAssertEqual(days.last, calendar.startOfDay(for: at(0, 0)))
         XCTAssertEqual(days.first, calendar.startOfDay(for: at(-2, 0)))
+    }
+
+    // MARK: - A day of sessions
+
+    func testADayTotalsItsNightAndNaps() {
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 5), source: .pickup)
+        let nap = SleepSession(bedtime: at(1, 13), wake: at(1, 14), source: .manual)
+        let day = SleepDays.on(at(1, 12), in: [night, nap])
+
+        XCTAssertEqual(day?.sessions.count, 2)
+        XCTAssertEqual(day?.asleep ?? 0, 7 * 3600, accuracy: 1)
+        XCTAssertEqual(day?.naps.count, 1)
+        XCTAssertEqual(day?.mainNight?.id, night.id)
+        XCTAssertEqual(day?.hasNight, true)
+
+        let debt = Stats.debt([night, nap], goalHours: 8, days: 7, now: at(1, 20))
+        XCTAssertEqual(debt, 3600, accuracy: 1)
+    }
+
+    func testDailyAverageUsesOneDayPerCalendarDay() {
+        let night = SleepSession(bedtime: at(0, 23), wake: at(1, 5), source: .pickup)
+        let nap = SleepSession(bedtime: at(1, 13), wake: at(1, 14), source: .manual)
+        let average = Stats.dailyAverage([night, nap], days: 1, now: at(1, 20))
+        XCTAssertEqual(average, 7 * 3600, accuracy: 1)
     }
 }

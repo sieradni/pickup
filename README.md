@@ -28,26 +28,35 @@ is why it is a separate build and not the default.
 Both builds are ad-hoc signed here and re-signed by SideStore on install. Either
 one stops launching after 7 days unless SideStore refreshes it.
 
-## How a night is measured
+## How sleep is measured
 
 | Signal | Used for |
 | --- | --- |
 | Motion history: the phone stops moving | bedtime, including nights you never opened the app for |
 | Motion history: the phone starts moving again | wake time |
+| A rest under three hours, by day | a nap, when it lasts at least 45 minutes |
 | Marked bedtime, or the last time the phone was used | bedtime when motion is unavailable |
 | A background probe aimed at your usual wake time, else the next app open | wake time when motion is unavailable |
 | Apple Health sleep samples (Health build only) | stages and correcting the window |
 
-A night is only counted when the phone went down at night and came back after at
-least three hours. A night you marked is never overruled by an inferred one.
-Motion history is read each launch, since iOS keeps seven days of it. Anything
-the app gets wrong is two taps from correct, and a night can be typed in by
-hand from Log: the + button, or any day shown as having no night, opens the
-editor for bed, wake, time asleep and a note.
+Sessions are first-class: a night, and as many naps as the day holds. One is
+only a night when the phone went down in the evening and came back after at
+least three hours; a shorter daytime rest is a nap. A session you marked is
+never overruled by an inferred one, and sessions are told apart by their
+windows rather than by the day, so a nap can sit beside the night it followed.
+Motion history is read each launch, since iOS keeps seven days of it, and any
+rest of twenty minutes or more is classified. Anything the app gets wrong is
+two taps from correct, and a session can be typed in by hand from Log: the +
+button, the add row under a day, or any day shown as having no sleep. The
+editor has a Night/Nap switch, bed, wake, time asleep and a note.
+
+The Now screen lists today's sessions in order and totals them, the Log shows
+every session of a day, and Trends counts a day rather than a night: the daily
+average, the deficit and the regularity index all include naps.
 
 The regularity figure is the Sleep Regularity Index: the chance that any
 5-minute window 24 hours apart holds the same sleep/wake state. It rides out
-split sleeps and shifted schedules instead of assuming a normal night.
+split sleeps, naps and shifted schedules instead of assuming a normal night.
 
 Data stays on the phone, plus Health if you install the Health build and allow
 it. Nights the app writes are tagged with their own identifier, so the app never

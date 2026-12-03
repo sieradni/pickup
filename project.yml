@@ -53,6 +53,7 @@ targets:
     sources:
       - path: PickupChecks
       - path: Pickup/Core/Models.swift
+      - path: Pickup/Core/Sessions.swift
       - path: Pickup/Core/Editing.swift
       - path: Pickup/Core/Stats.swift
       - path: Pickup/Core/Detect.swift

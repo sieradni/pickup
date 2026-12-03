@@ -87,7 +87,7 @@ struct SettingsView: View {
             divider
             toggleRow(
                 symbol: "square.and.arrow.down",
-                title: "Save nights",
+                title: "Save sessions",
                 isOn: Binding(
                     get: { store.prefs.healthWrite },
                     set: { value in Task { await store.setHealthWrite(value) } }
@@ -101,6 +101,15 @@ struct SettingsView: View {
                 isOn: Binding(
                     get: { store.prefs.motionRead },
                     set: { value in Task { await store.setMotionRead(value) } }
+                )
+            )
+            divider
+            toggleRow(
+                symbol: "sun.horizon.fill",
+                title: "Naps",
+                isOn: Binding(
+                    get: { store.prefs.napDetection },
+                    set: { value in Task { await store.setNapDetection(value) } }
                 )
             )
 #if HEALTHKIT

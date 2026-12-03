@@ -1,0 +1,180 @@
+import Foundation
+
+/// What a recorded sleep is. Stored with the session rather than derived on
+/// every read, so a nap keeps reading as a nap even after it is corrected.
+enum SessionKind: String, Codable, Hashable, Identifiable, Sendable {
+    case night
+    case nap
+
+    /// Anything shorter than this is a nap.
+    static let napCeiling: TimeInterval = 3 * 3600
+    /// The shortest sleep worth recording on its own.
+    static let napFloor: TimeInterval = 20 * 60
+
+    init(window: TimeInterval) {
+        self = window < Self.napCeiling ? .nap : .night
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .night: return "Night"
+        case .nap: return "Nap"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .night: return "moon.stars.fill"
+        case .nap: return "sun.horizon.fill"
+        }
+    }
+}
+
+/// The rules that let several sleeps share a day. Two records of the same sleep
+/// are one session, and no two sessions may cover the same time.
+enum SessionRules {
+    /// Windows overlap this much only when they are the same sleep recorded
+    /// twice, which happens routinely: motion, a probe and Health can all see
+    /// the same rest.
+    static let sameSleep: TimeInterval = 2 * 60
+
+    /// The shortest phone-down gap worth calling a nap. Motion can see a
+    /// twenty minute nap; a gap between app opens needs to be clearly a rest.
+    static let gapNapFloor: TimeInterval = 90 * 60
+
+    /// A still phone is weaker evidence by day than at night: a desk, a
+    /// cinema and a nap look the same. Rests shorter than this are left out of
+    /// motion detection; the Naps setting turns the rest off.
+    static let motionNapFloor: TimeInterval = 45 * 60
+
+    static func overlap(_ a: SleepSession, _ b: SleepSession) -> TimeInterval {
+        max(0, min(a.wake, b.wake).timeIntervalSince(max(a.bedtime, b.bedtime)))
+    }
+
+    static func overlaps(_ a: SleepSession, _ b: SleepSession) -> Bool {
+        overlap(a, b) > sameSleep
+    }
+
+    /// Every session whose window already covers part of this one.
+    static func covering(_ candidate: SleepSession, in sessions: [SleepSession]) -> [SleepSession] {
+        sessions.filter { $0.id != candidate.id && overlaps($0, candidate) }
+    }
+
+    /// The session a new record is another view of, if there is one.
+    static func matching(_ session: SleepSession, in sessions: [SleepSession]) -> SleepSession? {
+        sessions
+            .filter { $0.id != session.id }
+            .max { overlap($0, session) < overlap($1, session) }
+            .flatMap { overlap($0, session) > sameSleep ? $0 : nil }
+    }
+
+    /// A night is the phone down in the evening and up in the morning, long
+    /// enough that the day was spent asleep.
+    static func night(
+        _ start: Date,
+        _ end: Date,
+        calendar: Calendar = .current
+    ) -> SleepSession? {
+        let window = end.timeIntervalSince(start)
+        guard window >= SessionKind.napCeiling, window <= 16 * 3600 else { return nil }
+        let started = calendar.component(.hour, from: start)
+        let ended = calendar.component(.hour, from: end)
+        guard started >= 20 || started <= 5 else { return nil }
+        guard ended >= 4, ended <= 15 else { return nil }
+        return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .night)
+    }
+
+    /// A nap starts and ends on the same day, away from the night.
+    static func nap(
+        _ start: Date,
+        _ end: Date,
+        calendar: Calendar = .current
+    ) -> SleepSession? {
+        let window = end.timeIntervalSince(start)
+        guard window >= SessionKind.napFloor, window < SessionKind.napCeiling else { return nil }
+        guard calendar.isDate(start, inSameDayAs: end) else { return nil }
+        let started = calendar.component(.hour, from: start)
+        let ended = calendar.component(.hour, from: end)
+        guard started >= 6, ended <= 23 else { return nil }
+        return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .nap)
+    }
+
+    /// What a rest window means: a night when it looks like one, a nap when it
+    /// is short and daytime, and nothing for the rest of the day's stillness.
+    static func session(
+        from rest: MotionRest,
+        calendar: Calendar = .current
+    ) -> SleepSession? {
+        if let overnight = night(rest.start, rest.end, calendar: calendar) { return overnight }
+        guard let candidate = nap(rest.start, rest.end, calendar: calendar),
+              candidate.window >= motionNapFloor
+        else { return nil }
+        return candidate
+    }
+}
+
+/// One wake day's sleep: the night and any naps filed under it.
+struct SleepDay: Identifiable, Hashable, Sendable {
+    var day: Date
+    /// Oldest first, so the day reads the way it happened.
+    var sessions: [SleepSession]
+
+    var id: Date { day }
+
+    /// The longest night on the day; a day with only naps falls back to its
+    /// longest session.
+    var mainNight: SleepSession? {
+        let nights = sessions.filter { $0.kind == .night }
+        if let longest = nights.max(by: { $0.asleep < $1.asleep }) {
+            return longest
+        }
+        return sessions.max(by: { $0.asleep < $1.asleep })
+    }
+
+    var naps: [SleepSession] { sessions.filter { $0.kind == .nap } }
+
+    var hasNight: Bool { sessions.contains { $0.kind == .night } }
+
+    var asleep: TimeInterval { sessions.reduce(0) { $0 + $1.asleep } }
+
+    var window: TimeInterval { sessions.reduce(0) { $0 + $1.window } }
+
+    var hours: Double { asleep / 3600 }
+
+    var efficiency: Double { window > 0 ? min(1, asleep / window) : 0 }
+
+    init(day: Date, sessions: [SleepSession]) {
+        self.day = day
+        self.sessions = sessions.sorted { $0.bedtime < $1.bedtime }
+    }
+}
+
+enum SleepDays {
+    /// Groups sessions into wake days, newest first.
+    static func group(
+        _ sessions: [SleepSession],
+        calendar: Calendar = .current
+    ) -> [SleepDay] {
+        var buckets: [Date: [SleepSession]] = [:]
+        for session in sessions {
+            let day = calendar.startOfDay(for: session.day)
+            buckets[day, default: []].append(session)
+        }
+        return buckets
+            .map { SleepDay(day: $0.key, sessions: $0.value) }
+            .sorted { $0.day > $1.day }
+    }
+
+    static func on(
+        _ day: Date,
+        in sessions: [SleepSession],
+        calendar: Calendar = .current
+    ) -> SleepDay? {
+        let target = calendar.startOfDay(for: day)
+        let found = sessions.filter { calendar.isDate($0.day, inSameDayAs: target) }
+        guard !found.isEmpty else { return nil }
+        return SleepDay(day: target, sessions: found)
+    }
+}
