@@ -21,7 +21,14 @@ enum SaveOutcome: Equatable {
 /// apart by their windows, never by the day alone.
 @MainActor
 final class Store: ObservableObject {
-    static let shared = Store()
+    static let shared = Store(folder: Store.defaultFolder)
+
+    /// Where sessions, preferences and the live session are kept.
+    static var defaultFolder: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("Pickup", isDirectory: true)
+    }
 
     @Published private(set) var sessions: [SleepSession] = []
     @Published private(set) var prefs = Preferences()
@@ -35,16 +42,21 @@ final class Store: ObservableObject {
 #endif
     private let motions = MotionClient()
     private let folder: URL
+    /// Where the background probe is booked. Injected so a check can run a
+    /// store without the background scheduler.
+    private let schedule: (Date) -> Void
     private var loaded = false
     private var importing = false
     private var importingMotion = false
     private var lastImport: Date?
     private var lastMotion: Date?
 
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        folder = base.appendingPathComponent("Pickup", isDirectory: true)
+    /// A store over one folder. Opening the same folder again is a relaunch:
+    /// the sessions, the preferences and the session still running all come
+    /// back from disk.
+    init(folder: URL, schedule: @escaping (Date) -> Void = { PickupTask.schedule(at: $0) }) {
+        self.folder = folder
+        self.schedule = schedule
     }
 
     // MARK: - Reading
@@ -108,11 +120,11 @@ final class Store: ObservableObject {
             await importHealth()
         }
 #endif
-        await closeIfNeeded(at: now)
+        closeIfNeeded(at: now)
         if prefs.motionRead {
             await importMotion()
         }
-        PickupTask.schedule(at: Probe.next(from: now, sessions: sessions))
+        schedule(Probe.next(from: now, sessions: sessions))
     }
 
     func tick(_ date: Date) {
@@ -123,7 +135,7 @@ final class Store: ObservableObject {
         load()
         tracking.lastActive = Date()
         saveTracking()
-        PickupTask.schedule(at: Probe.next(from: Date(), sessions: sessions))
+        schedule(Probe.next(from: Date(), sessions: sessions))
     }
 
     /// Called by the background probe: the phone is unlocked, so this is a pickup.
@@ -150,9 +162,9 @@ final class Store: ObservableObject {
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
-            // The window decides what it was: a nap stays a nap.
-            let session = SleepSession(bedtime: bedtime, wake: wake, source: .manual)
-            Task { await insert(session) }
+            // The window decides what it was: a nap stays a nap. The session is
+            // written now, so a relaunch can never see it as still running.
+            insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
             Feedback.success(prefs.haptics)
         } else {
             tracking.bedtime = Date()
@@ -162,14 +174,14 @@ final class Store: ObservableObject {
         }
     }
 
-    private func closeIfNeeded(at date: Date) async {
+    private func closeIfNeeded(at date: Date) {
         if let bedtime = tracking.bedtime {
             let wake = min(tracking.wakeProbe ?? date, date)
             guard isMorning(wake, after: bedtime) else { return }
             tracking.bedtime = nil
             tracking.wakeProbe = nil
             saveTracking()
-            await insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
+            insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
             return
         }
 
@@ -185,7 +197,7 @@ final class Store: ObservableObject {
         tracking.lastActive = date
         tracking.wakeProbe = nil
         saveTracking()
-        await insert(session)
+        insert(session)
     }
 
     /// A night only ends on a pickup far enough from bedtime to be morning.
@@ -374,7 +386,7 @@ final class Store: ObservableObject {
     /// A detected or marked session. When it is another view of a session that
     /// already exists — motion and a probe often see the same rest — the two
     /// are merged; otherwise it sits beside the day's other sessions.
-    private func insert(_ session: SleepSession) async {
+    private func insert(_ session: SleepSession) {
         let existing = SessionRules.matching(session, in: sessions)
         let merged = existing.map { SleepMerge.merge($0, session) } ?? session
 

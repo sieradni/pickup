@@ -93,7 +93,7 @@ patch. The pipeline commits its bump back to `main` with `[skip ci]`.
 ```
 Pickup/Core   models, persistence, motion and pickup detection, Health, statistics
 Pickup/UI     screens and the timeline renderer
-PickupChecks  executed checks for the detection, colour and provenance rules
+PickupChecks  executed checks for the store, detection, colour and provenance rules
 Support       Info.plists and entitlements for each configuration
 scripts       release manifest sync, design guard
 ```

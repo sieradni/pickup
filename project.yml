@@ -61,6 +61,10 @@ targets:
       - path: Pickup/Core/Palette.swift
       - path: Pickup/Core/Layout.swift
       - path: Pickup/Core/HealthIngest.swift
+      - path: Pickup/Core/Store.swift
+      - path: Pickup/Core/Motion.swift
+      - path: Pickup/Core/Feedback.swift
+      - path: Pickup/Core/PickupTask.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sieradni.pickup.checks
