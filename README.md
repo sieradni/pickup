@@ -80,8 +80,15 @@ open Pickup.xcodeproj
 
 Every push to `main` runs `xcodebuild test` for the check suite, the design
 guard, and both configurations, then publishes `Pickup.ipa` and
-`PickupHealth.ipa` to the `v<version>` release and syncs `source.json` to the
-free-signed build. Bump `MARKETING_VERSION` in `project.yml` to ship.
+`PickupHealth.ipa` to a `v<version>` release and syncs `source.json` to the
+free-signed build.
+
+The version is bumped by the pipeline, so a push never republishes one that has
+already shipped: `scripts/version.py` takes the higher of `MARKETING_VERSION`
+in `project.yml` and the newest release tag, and increments the patch. Push a
+version newer than the last release to name one yourself — raise the minor or
+major in `project.yml` before pushing — and expect every other push to ship a
+patch. The pipeline commits its bump back to `main` with `[skip ci]`.
 
 ```
 Pickup/Core   models, persistence, motion and pickup detection, Health, statistics
