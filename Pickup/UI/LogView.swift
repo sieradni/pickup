@@ -213,6 +213,11 @@ struct LogView: View {
                         .foregroundStyle(Ink.text)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                    if session.source != .manual {
+                        Text(session.source.tag)
+                            .font(.pickupMicro)
+                            .foregroundStyle(Ink.faded)
+                    }
                 }
 
                 if !typeSize.isAccessibilitySize {

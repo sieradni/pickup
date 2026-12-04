@@ -97,6 +97,52 @@ final class Store: ObservableObject {
     /// The session the Now screen is about: today's latest, or the previous one.
     var today: SleepDay? { sleepDay(now) }
 
+    /// The newest session the app recorded on its own, as long as nobody has
+    /// looked at it yet and it is recent. Only that one asks: Health backfills
+    /// a whole history in one go, and accepting the latest night must not hand
+    /// the banner to an older import instead of clearing it.
+    var pendingReview: SleepSession? {
+        guard let latest = sessions.first(where: { $0.source != .manual }) else { return nil }
+        guard
+            !latest.reviewed,
+            latest.wake > now.addingTimeInterval(-30 * 3600),
+            latest.wake <= now.addingTimeInterval(60)
+        else { return nil }
+        return latest
+    }
+
+    /// The windows the app would propose for a day, best first. Nothing is
+    /// written here: a guess is offered, never applied behind the back of
+    /// whoever is entering a session.
+    func suggestions(kind: SessionKind, day: Date) -> [SleepSuggestion] {
+        load()
+        switch kind {
+        case .night:
+            return SleepSuggestions.nightOptions(
+                for: day,
+                sessions: sessions,
+                goalHours: prefs.goalHours,
+                now: Date(),
+                phoneDown: tracking.bedtime,
+                lastActive: tracking.lastActive
+            )
+        case .nap:
+            return SleepSuggestions.napOptions(for: day, sessions: sessions, now: Date())
+        }
+    }
+
+    func suggestion(kind: SessionKind, day: Date) -> SleepSuggestion? {
+        suggestions(kind: kind, day: day).first
+    }
+
+    /// Marks a detected session as looked at, so the Now screen stops offering
+    /// to adjust it. Nothing about the session itself changes.
+    func markReviewed(_ id: UUID) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }), !sessions[index].reviewed else { return }
+        sessions[index].reviewed = true
+        saveSessions()
+    }
+
     // MARK: - Lifecycle
 
     func load() {
@@ -247,6 +293,9 @@ final class Store: ObservableObject {
 
         let existing = draft.id.flatMap { session($0) }
         var entry = draft.night(existing: existing)
+        // Saving is the user looking at the times, whether they changed them or
+        // not, so an accepted detection stops asking to be adjusted.
+        entry.reviewed = true
 
         // A corrected session becomes the app's own record, so neither
         // detection nor Health can overrule what was typed in.

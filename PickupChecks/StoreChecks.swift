@@ -154,6 +154,66 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(third.sessions.count, 2, "a finished session was reopened")
     }
 
+    /// A session the app recorded on its own is offered exactly once: until it
+    /// is accepted or corrected, then never again, including after a relaunch.
+    @MainActor
+    func testAnAutoAddedSessionIsOfferedOnceAndThenReviewed() {
+        let store = open()
+        let wake = Date().addingTimeInterval(-2 * 3600)
+        let auto = SleepSession(
+            bedtime: wake.addingTimeInterval(-8 * 3600),
+            wake: wake,
+            source: .pickup
+        )
+        store.restore(auto)
+
+        XCTAssertEqual(store.pendingReview?.id, auto.id)
+        store.markReviewed(auto.id)
+        XCTAssertNil(store.pendingReview)
+        XCTAssertEqual(store.session(auto.id)?.bedtime, auto.bedtime)
+        XCTAssertEqual(store.session(auto.id)?.source, .pickup)
+
+        let relaunched = open()
+        XCTAssertEqual(relaunched.session(auto.id)?.reviewed, true)
+        XCTAssertNil(relaunched.pendingReview)
+    }
+
+    /// Only the latest automatic session asks. Accepting it clears the banner
+    /// instead of handing it to an older night imported at the same time.
+    @MainActor
+    func testOnlyTheLatestAutomaticSessionAsksToBeReviewed() {
+        let store = open()
+        let newer = Date().addingTimeInterval(-2 * 3600)
+        let older = Date().addingTimeInterval(-26 * 3600)
+        let latest = SleepSession(
+            bedtime: newer.addingTimeInterval(-8 * 3600),
+            wake: newer,
+            source: .health
+        )
+        let earlier = SleepSession(
+            bedtime: older.addingTimeInterval(-8 * 3600),
+            wake: older,
+            source: .health
+        )
+        store.restore(latest)
+        store.restore(earlier)
+
+        XCTAssertEqual(store.pendingReview?.id, latest.id)
+        store.markReviewed(latest.id)
+        XCTAssertNil(store.pendingReview, "an older import must not take over the banner")
+        XCTAssertEqual(store.session(earlier.id)?.reviewed, false, "the newer check changed no other session")
+    }
+
+    /// A session typed in by hand is already looked at, so nothing nags about it.
+    @MainActor
+    func testSavingASessionMarksItReviewed() {
+        let store = open()
+        XCTAssertEqual(store.save(draft(at(-2, 23), at(-1, 7))), .saved)
+
+        XCTAssertEqual(store.sessions.first?.reviewed, true)
+        XCTAssertNil(store.pendingReview)
+    }
+
     /// The day's own totals come from summing its sessions, whatever mix they
     /// are: this is the invariant the checks enforce on a multi-session day.
     func testADaySumsEverySessionItHolds() {

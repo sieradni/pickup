@@ -180,6 +180,22 @@ final class EditingChecks: XCTestCase {
         XCTAssertEqual(long.validate(in: [], now: at(2, 12)), .windowTooLong)
     }
 
+    /// The window is what tells a nap from a night everywhere else, so the kind
+    /// cannot be left carrying a length it does not fit.
+    func testAKindCannotCarryAWindowItDoesNotFit() {
+        let longNap = NightDraft(bedtime: at(0, 13), wake: at(0, 18), kind: .nap)
+        XCTAssertEqual(longNap.validate(in: [], now: at(0, 20)), .napTooLong)
+
+        let shortNight = NightDraft(bedtime: at(0, 13), wake: at(0, 15), kind: .night)
+        XCTAssertEqual(shortNight.validate(in: [], now: at(0, 20)), .nightTooShort)
+
+        let nap = NightDraft(bedtime: at(0, 13), wake: at(0, 14), kind: .nap)
+        XCTAssertNil(nap.validate(in: [], now: at(0, 20)))
+
+        let night = NightDraft(bedtime: at(0, 1), wake: at(0, 4), kind: .night)
+        XCTAssertNil(night.validate(in: [], now: at(0, 12)))
+    }
+
     func testOverlappingSessionIsAConflictButItsOwnTimesAreNot() {
         let existing = SleepSession(bedtime: at(0, 23), wake: at(1, 7), source: .pickup)
         let fresh = draft(bed: at(0, 22), wake: at(1, 6))
@@ -201,6 +217,63 @@ final class EditingChecks: XCTestCase {
         XCTAssertEqual(saved.source, .manual)
         XCTAssertEqual(saved.kind, .night)
         XCTAssertEqual(saved.day, calendar.startOfDay(for: at(1, 0)))
+    }
+
+    // MARK: - Starting from a suggestion
+
+    func testASuggestionSeedsACompleteDraft() {
+        let suggestion = SleepSuggestion(
+            kind: .night,
+            bedtime: at(-1, 23),
+            wake: at(0, 6, 45),
+            basis: .history(nights: 8),
+            label: "Your usual night",
+            reason: "The middle of your last 8 nights."
+        )
+        let seeded = NightDraft(suggestion: suggestion)
+
+        XCTAssertEqual(seeded.bedtime, at(-1, 23))
+        XCTAssertEqual(seeded.wake, at(0, 6, 45))
+        XCTAssertEqual(seeded.asleep, seeded.window, accuracy: 1)
+        XCTAssertEqual(seeded.kind, .night)
+        XCTAssertTrue(seeded.kindPinned)
+        XCTAssertTrue(seeded.matches(suggestion))
+        XCTAssertNil(seeded.validate(in: [], now: at(0, 12)))
+    }
+
+    func testResettingToASuggestionRestoresItsWindow() {
+        let suggestion = SleepSuggestion(
+            kind: .night,
+            bedtime: at(-1, 22, 30),
+            wake: at(0, 6, 30),
+            basis: .recent(day: at(0, 0)),
+            label: "Last night",
+            reason: "The same times as your last night."
+        )
+        var seeded = NightDraft(suggestion: suggestion)
+        seeded.moveWake(by: 45 * 60)
+        XCTAssertFalse(seeded.matches(suggestion))
+
+        seeded.apply(suggestion)
+        XCTAssertEqual(seeded.wake, at(0, 6, 30))
+        XCTAssertEqual(seeded.asleep, seeded.window, accuracy: 1)
+        XCTAssertTrue(seeded.matches(suggestion))
+    }
+
+    func testASuggestedNapStaysANapWhenWidened() {
+        let suggestion = SleepSuggestion(
+            kind: .nap,
+            bedtime: at(0, 13),
+            wake: at(0, 13, 30),
+            basis: .standard,
+            label: "An afternoon nap",
+            reason: "Half an hour, to fill in a rest you remember."
+        )
+        var seeded = NightDraft(suggestion: suggestion)
+
+        XCTAssertEqual(seeded.kind, .nap)
+        seeded.setWindow(hours: 5)
+        XCTAssertEqual(seeded.kind, .nap)
     }
 
     // MARK: - Notes on disk
@@ -227,6 +300,38 @@ final class EditingChecks: XCTestCase {
         )
         XCTAssertEqual(legacy.note, "")
         XCTAssertEqual(legacy.kind, .night)
+    }
+
+    func testReviewedRoundTripsAndOlderSessionsDecodeUnreviewed() throws {
+        var session = SleepSession(bedtime: at(-1, 23), wake: at(0, 7), source: .pickup)
+        XCTAssertFalse(session.reviewed)
+        session.reviewed = true
+
+        let decoded = try JSONDecoder().decode(SleepSession.self, from: JSONEncoder().encode(session))
+        XCTAssertTrue(decoded.reviewed)
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        object.removeValue(forKey: "reviewed")
+        let legacy = try JSONDecoder().decode(
+            SleepSession.self,
+            from: JSONSerialization.data(withJSONObject: object)
+        )
+        XCTAssertFalse(legacy.reviewed, "a session stored before the flag existed reads as unlooked at")
+    }
+
+    func testAMergedNightKeepsTheReviewedFlag() {
+        let marked = SleepSession(bedtime: at(-1, 23), wake: at(0, 7), source: .pickup, reviewed: true)
+        let health = SleepSession(bedtime: at(-1, 23), wake: at(0, 6, 30), source: .health)
+
+        XCTAssertTrue(SleepMerge.merge(marked, health).reviewed)
+        XCTAssertTrue(SleepMerge.merge(health, marked).reviewed)
+
+        // A longer detection wins the window, but not the fact it was accepted.
+        let longer = SleepSession(bedtime: at(-1, 21, 30), wake: at(0, 7), source: .pickup)
+        XCTAssertGreaterThan(longer.window, marked.window)
+        XCTAssertEqual(SleepMerge.merge(marked, longer).window, longer.window, accuracy: 1)
+        XCTAssertTrue(SleepMerge.merge(marked, longer).reviewed)
+        XCTAssertTrue(SleepMerge.merge(longer, marked).reviewed)
     }
 
     // MARK: - Analysis of typed-in sessions

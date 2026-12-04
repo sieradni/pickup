@@ -12,6 +12,16 @@ enum SleepSource: String, Codable, Sendable {
         case .manual: return "hand.draw.fill"
         }
     }
+
+    /// The short word a row carries instead of an unexplained icon, so who
+    /// recorded a session is readable at a glance.
+    var tag: String {
+        switch self {
+        case .pickup: return "auto"
+        case .health: return "health"
+        case .manual: return "you"
+        }
+    }
 }
 
 enum StageKind: String, Codable, Sendable {
@@ -43,6 +53,10 @@ struct SleepSession: Codable, Identifiable, Hashable, Sendable {
     var kind: SessionKind
     var stages: [Stage]
     var note: String
+    /// Whether someone has looked at this session since the app recorded it on
+    /// its own. A detected session starts false, so Now can offer to adjust it
+    /// once instead of guessing silently forever.
+    var reviewed: Bool
 
     init(
         id: UUID = UUID(),
@@ -52,7 +66,8 @@ struct SleepSession: Codable, Identifiable, Hashable, Sendable {
         source: SleepSource,
         kind: SessionKind? = nil,
         stages: [Stage] = [],
-        note: String = ""
+        note: String = "",
+        reviewed: Bool = false
     ) {
         let window = max(0, wake.timeIntervalSince(bedtime))
         self.id = id
@@ -63,6 +78,7 @@ struct SleepSession: Codable, Identifiable, Hashable, Sendable {
         self.kind = kind ?? SessionKind(window: window)
         self.stages = stages
         self.note = note
+        self.reviewed = reviewed
     }
 
     /// Calendar day the session is filed under: the day you woke up.
@@ -85,7 +101,7 @@ struct SleepSession: Codable, Identifiable, Hashable, Sendable {
 /// data without invalidating the sessions already on disk.
 extension SleepSession {
     private enum Key: String, CodingKey {
-        case id, bedtime, wake, asleep, source, kind, stages, note
+        case id, bedtime, wake, asleep, source, kind, stages, note, reviewed
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +114,7 @@ extension SleepSession {
         let kind = try? container.decodeIfPresent(SessionKind.self, forKey: .kind)
         let stages = (try? container.decodeIfPresent([Stage].self, forKey: .stages)) ?? []
         let note = (try? container.decodeIfPresent(String.self, forKey: .note)) ?? ""
+        let reviewed = (try? container.decodeIfPresent(Bool.self, forKey: .reviewed)) ?? false
 
         self.init(
             id: (try? container.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID(),
@@ -107,7 +124,8 @@ extension SleepSession {
             source: origin ?? .pickup,
             kind: kind ?? SessionKind(window: max(0, wak.timeIntervalSince(bed))),
             stages: stages,
-            note: note
+            note: note,
+            reviewed: reviewed
         )
     }
 
@@ -121,6 +139,7 @@ extension SleepSession {
         try container.encode(kind, forKey: .kind)
         try container.encode(stages, forKey: .stages)
         try container.encode(note, forKey: .note)
+        try container.encode(reviewed, forKey: .reviewed)
     }
 }
 

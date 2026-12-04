@@ -4,6 +4,8 @@ import Foundation
 enum DraftIssue: Equatable, Sendable {
     case windowTooShort
     case windowTooLong
+    case napTooLong
+    case nightTooShort
     case wakeInFuture
     case asleepBeyondWindow
     case overlapsExisting
@@ -14,6 +16,10 @@ enum DraftIssue: Equatable, Sendable {
             return "A session needs at least 20 minutes in bed."
         case .windowTooLong:
             return "That is longer than a night. Check the bed and wake dates."
+        case .napTooLong:
+            return "A nap ends before 3 hours. Switch to Night for a longer sleep."
+        case .nightTooShort:
+            return "A night starts at 3 hours. Switch to Nap for a shorter sleep."
         case .wakeInFuture:
             return "The wake time is still in the future."
         case .asleepBeyondWindow:
@@ -51,6 +57,8 @@ struct NightDraft: Equatable, Sendable {
     /// dragging the wake time later never turns a nap into a night behind the
     /// back of whoever is editing it.
     var kindPinned: Bool
+    /// Whether the session behind this draft has been looked at.
+    var reviewed: Bool
 
     init(
         id: UUID? = nil,
@@ -61,7 +69,8 @@ struct NightDraft: Equatable, Sendable {
         stages: [Stage] = [],
         source: SleepSource = .manual,
         kind: SessionKind? = nil,
-        kindPinned: Bool? = nil
+        kindPinned: Bool? = nil,
+        reviewed: Bool = false
     ) {
         let window = max(0, wake.timeIntervalSince(bedtime))
         self.id = id
@@ -73,6 +82,7 @@ struct NightDraft: Equatable, Sendable {
         self.source = source
         self.kind = kind ?? SessionKind(window: window)
         self.kindPinned = kindPinned ?? (kind != nil)
+        self.reviewed = reviewed
     }
 
     init(night session: SleepSession) {
@@ -85,8 +95,50 @@ struct NightDraft: Equatable, Sendable {
             stages: session.stages,
             source: session.source,
             kind: session.kind,
+            kindPinned: true,
+            reviewed: session.reviewed
+        )
+    }
+
+    /// The app's own guess, ready to be corrected. It is a full window, so the
+    /// editor never opens on an invalid or partly-slept session.
+    init(suggestion: SleepSuggestion) {
+        self.init(
+            bedtime: suggestion.bedtime,
+            wake: suggestion.wake,
+            asleep: suggestion.window,
+            source: .manual,
+            kind: suggestion.kind,
             kindPinned: true
         )
+    }
+
+    /// Takes a suggestion as the window, keeping any sleep already measured
+    /// inside it when that still fits.
+    mutating func apply(_ suggestion: SleepSuggestion) {
+        let follows = abs(asleep - window) < Self.filled
+        bedtime = suggestion.bedtime
+        wake = suggestion.wake
+        kind = suggestion.kind
+        kindPinned = true
+        settle(asleepFollowsWindow: follows)
+    }
+
+    /// Takes back the times the app recorded when this session was detected.
+    mutating func apply(_ session: SleepSession) {
+        bedtime = session.bedtime
+        wake = session.wake
+        asleep = session.asleep
+        kind = session.kind
+        kindPinned = true
+        stages = session.stages
+    }
+
+    /// True when the draft already holds exactly what was suggested, so a chip
+    /// can show which one is in use.
+    func matches(_ suggestion: SleepSuggestion) -> Bool {
+        abs(bedtime.timeIntervalSince(suggestion.bedtime)) < 60
+            && abs(wake.timeIntervalSince(suggestion.wake)) < 60
     }
 
     /// A session to start from: the evening before `day`, to 07:00 on it. A day
@@ -236,6 +288,10 @@ struct NightDraft: Equatable, Sendable {
         if wake > now { return .wakeInFuture }
         if window < Self.shortest { return .windowTooShort }
         if window > Self.longest { return .windowTooLong }
+        // The window decides what a session is everywhere else in the app, so a
+        // kind that no longer matches it is a mistake, not a preference.
+        if kind == .nap, window >= SessionKind.napCeiling { return .napTooLong }
+        if kind == .night, window < SessionKind.napCeiling { return .nightTooShort }
         if asleep > window + 1 { return .asleepBeyondWindow }
         let candidate = SleepSession(
             id: id ?? UUID(),
@@ -260,7 +316,8 @@ struct NightDraft: Equatable, Sendable {
             source: source,
             kind: kind,
             stages: stages,
-            note: note
+            note: note,
+            reviewed: reviewed || existing?.reviewed == true || source == .manual
         )
     }
 }

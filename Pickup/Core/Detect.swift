@@ -7,12 +7,12 @@ enum SleepMerge {
     /// A session marked by hand is never overruled by an inferred one.
     static func merge(_ a: SleepSession, _ b: SleepSession) -> SleepSession {
         if a.source == .health, b.source == .health {
-            return a.asleep >= b.asleep ? a : b
+            return keepingReview(a.asleep >= b.asleep ? a : b, a, b)
         }
         if a.source != .health, b.source != .health {
-            if a.source == .manual, b.source != .manual { return a }
-            if b.source == .manual, a.source != .manual { return b }
-            return a.window >= b.window ? a : b
+            if a.source == .manual, b.source != .manual { return keepingReview(a, a, b) }
+            if b.source == .manual, a.source != .manual { return keepingReview(b, a, b) }
+            return keepingReview(a.window >= b.window ? a : b, a, b)
         }
 
         let health = a.source == .health ? a : b
@@ -37,8 +37,22 @@ enum SleepMerge {
             asleep: max(0, asleep),
             source: .health,
             kind: SessionKind(window: max(0, wake.timeIntervalSince(bedtime))),
-            stages: health.stages
+            stages: health.stages,
+            reviewed: health.reviewed || pickup.reviewed
         )
+    }
+
+    /// Once either record has been looked at, the one merged out of them has
+    /// been too: a detection that grows a night already accepted must not put
+    /// it back in front of someone to accept a second time.
+    private static func keepingReview(
+        _ chosen: SleepSession,
+        _ a: SleepSession,
+        _ b: SleepSession
+    ) -> SleepSession {
+        var result = chosen
+        result.reviewed = a.reviewed || b.reviewed
+        return result
     }
 }
 

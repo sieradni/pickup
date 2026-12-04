@@ -58,6 +58,7 @@ targets:
       - path: Pickup/Core/Stats.swift
       - path: Pickup/Core/Detect.swift
       - path: Pickup/Core/Rest.swift
+      - path: Pickup/Core/Suggestion.swift
       - path: Pickup/Core/Palette.swift
       - path: Pickup/Core/Layout.swift
       - path: Pickup/Core/HealthIngest.swift

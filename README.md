@@ -50,6 +50,12 @@ two taps from correct, and a session can be typed in by hand from Log: the +
 button, the add row under a day, or any day shown as having no sleep. The
 editor has a Night/Nap switch, bed, wake, time asleep and a note.
 
+A new session opens on the app's own guess rather than a fixed 23:00: the middle
+of your recent nights, your last night, or the last time you used the phone,
+with one tap to swap between them and a nudge either way on each time. Now says
+when a session was added automatically, offers to adjust or accept it, and stops
+asking once it has been looked at.
+
 The Now screen lists today's sessions in order and totals them, the Log shows
 every session of a day, and Trends counts a day rather than a night: the daily
 average, the deficit and the regularity index all include naps.
