@@ -73,6 +73,15 @@ struct SettingsView: View {
         .card(radius: 20)
     }
 
+    /// What the sensors section promises, which differs by build.
+    private var privacyLine: String {
+#if HEALTHKIT
+        "Motion and Health are read on this phone and stay on it. Nothing is uploaded."
+#else
+        "Motion is read on this phone and stays on it. Nothing is uploaded."
+#endif
+    }
+
     /// Health rows only exist in the build that carries the capability.
     private var sensorsCard: some View {
         VStack(spacing: 0) {
@@ -81,11 +90,7 @@ struct SettingsView: View {
                     .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                     .frame(width: 22)
-#if HEALTHKIT
-                Text("Motion and Health are read on this phone and stay on it. Nothing is uploaded.")
-#else
-                Text("Motion is read on this phone and stays on it. Nothing is uploaded.")
-#endif
+                Text(privacyLine)
                     .font(.pickupCaption)
                     .foregroundStyle(Ink.faded)
                     .fixedSize(horizontal: false, vertical: true)
