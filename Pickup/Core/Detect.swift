@@ -42,6 +42,16 @@ enum SleepMerge {
         )
     }
 
+    /// Folds an imported view of a sleep into the row already on disk, which
+    /// keeps its identity: Health samples are keyed by the session id, so a
+    /// merge that replaced it would orphan everything the app had written for
+    /// that night and write a second copy instead.
+    static func adopting(_ existing: SleepSession, _ incoming: SleepSession) -> SleepSession {
+        var result = merge(existing, incoming)
+        result.id = existing.id
+        return result
+    }
+
     /// Once either record has been looked at, the one merged out of them has
     /// been too: a detection that grows a night already accepted must not put
     /// it back in front of someone to accept a second time.

@@ -13,25 +13,30 @@ struct NightSheet: View {
     @ScaledMetric(relativeTo: .largeTitle) private var durationSize: CGFloat = 38
 
     let nightID: UUID?
-    let onDelete: ((SleepSession) -> Void)?
 
     @State private var draft: NightDraft
     @State private var loaded = false
     @State private var issue: DraftIssue?
-    @State private var confirmingReplace = false
+    @State private var confirming: Confirm?
     @State private var suggestion: SleepSuggestion?
     @State private var options: [SleepSuggestion] = []
     @State private var original: SleepSession?
+
+    /// The two things the sheet can do that need a second tap.
+    private enum Confirm: String, Identifiable, Equatable {
+        case replace
+        case delete
+
+        var id: String { rawValue }
+    }
 
     init(
         nightID: UUID?,
         day: Date = Date(),
         kind: SessionKind = .night,
-        now: Date = Date(),
-        onDelete: ((SleepSession) -> Void)? = nil
+        now: Date = Date()
     ) {
         self.nightID = nightID
-        self.onDelete = onDelete
         _draft = State(
             initialValue: kind == .nap ? NightDraft.nap(for: day, now: now) : NightDraft.blank(for: day, now: now)
         )
@@ -74,7 +79,7 @@ struct NightSheet: View {
                             message(notice.message, warning: true)
                         }
                         if validation == .overlapsExisting {
-                            message("Saving replaces the session that already covers this time.", warning: false)
+                            message(replaceMessage, warning: false)
                         }
                         if let detected {
                             detectedBanner(detected)
@@ -123,12 +128,23 @@ struct NightSheet: View {
             reseed(kind: next)
         }
         .confirmationDialog(
-            "Another session covers that time. Replace it?",
-            isPresented: $confirmingReplace,
-            titleVisibility: .visible
-        ) {
-            Button("Replace", role: .destructive) { commit(replacing: true) }
+            confirmTitle,
+            isPresented: Binding(
+                get: { confirming != nil },
+                set: { if !$0 { confirming = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: confirming
+        ) { choice in
+            switch choice {
+            case .replace:
+                Button("Replace", role: .destructive) { commit(replacing: true) }
+            case .delete:
+                Button("Delete", role: .destructive) { deleteNow() }
+            }
             Button("Cancel", role: .cancel) {}
+        } message: { choice in
+            Text(choice == .delete ? deleteMessage : replaceMessage)
         }
     }
 
@@ -582,9 +598,7 @@ struct NightSheet: View {
 
     private var deleteButton: some View {
         Button {
-            guard let nightID else { return }
-            if let removed = store.delete(nightID) { onDelete?(removed) }
-            dismiss()
+            confirming = .delete
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "trash")
@@ -638,9 +652,41 @@ struct NightSheet: View {
         draft = fallback
     }
 
+    /// The stored sessions the window on screen would cover. A replacement can
+    /// remove more than one, so the question says how many.
+    private var overlapped: [SleepSession] {
+        let record = SleepSession(
+            id: draft.id ?? UUID(),
+            bedtime: draft.bedtime,
+            wake: draft.wake,
+            source: .manual,
+            kind: draft.kind
+        )
+        return SessionRules.covering(record, in: store.sessions)
+    }
+
+    private var replaceMessage: String {
+        let count = overlapped.count
+        if count <= 1 {
+            return "Saving removes the session that already covers this time. You can undo for a few seconds."
+        }
+        return "Saving removes \(count) sessions that already cover this time. You can undo for a few seconds."
+    }
+
+    private var deleteMessage: String {
+        "The session is removed from this phone. You can undo for a few seconds."
+    }
+
+    private var confirmTitle: String {
+        if confirming == Confirm.delete {
+            return "Delete this \(draft.kind.title.lowercased())?"
+        }
+        return "Replace what is already there?"
+    }
+
     private func save() {
         guard validation != .overlapsExisting else {
-            confirmingReplace = true
+            confirming = .replace
             return
         }
         commit(replacing: false)
@@ -651,9 +697,15 @@ struct NightSheet: View {
         case .saved:
             dismiss()
         case .conflict:
-            confirmingReplace = true
+            confirming = .replace
         case .invalid(let problem):
             issue = problem
         }
+    }
+
+    private func deleteNow() {
+        guard let nightID else { return }
+        store.delete(nightID)
+        dismiss()
     }
 }

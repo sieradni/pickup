@@ -19,11 +19,14 @@ struct NowView: View {
     }
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             NightSky()
             ScrollView {
                 VStack(spacing: 26) {
                     header
+                    if let issue = store.storageIssue {
+                        StorageNotice(text: issue.message)
+                    }
                     addedForYou
                     ringBlock
                     times
@@ -36,6 +39,10 @@ struct NowView: View {
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+
+            if let label = store.undoLabel {
+                UndoBanner(label: label) { store.undoLastChange() }
+            }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView().environmentObject(store)
@@ -68,7 +75,7 @@ struct NowView: View {
                 }
             }
             Spacer()
-            IconButton(symbol: "gearshape.fill") {
+            IconButton(symbol: "gearshape.fill", label: "Settings") {
                 showSettings = true
             }
         }
@@ -309,17 +316,17 @@ struct NowView: View {
             .buttonStyle(.plain)
 
             if !store.sleeping {
-                IconButton(symbol: SessionKind.nap.symbol, diameter: 56) {
+                IconButton(symbol: SessionKind.nap.symbol, label: "Add a nap", diameter: 56) {
                     adding = NewSession(day: store.now, kind: .nap)
                 }
             }
 
             if let last = store.lastSession, !store.sleeping {
-                IconButton(symbol: "slider.horizontal.3", diameter: 56) {
+                IconButton(symbol: "slider.horizontal.3", label: "Adjust your last session", diameter: 56) {
                     editing = NightRef(id: last.id)
                 }
             } else if !store.sleeping {
-                IconButton(symbol: "plus", diameter: 56) {
+                IconButton(symbol: "plus", label: "Add a night", diameter: 56) {
                     adding = NewSession(day: store.now, kind: .night)
                 }
             }

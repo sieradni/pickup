@@ -5,8 +5,6 @@ struct LogView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var sheet: LogSheet?
-    @State private var deleted: SleepSession?
-    @State private var undoWork: Task<Void, Never>?
 
     private enum LogSheet: Identifiable {
         case edit(UUID)
@@ -42,21 +40,29 @@ struct LogView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
                     if store.sessions.isEmpty {
-                        emptyState
-                    }
-                    ForEach(groups) { group in
-                        Text(group.month.formatted(.dateTime.month(.wide).year()))
-                            .font(.pickupMicro)
-                            .tracking(1.6)
-                            .foregroundStyle(Ink.faded)
-                            .padding(.top, 22)
-                            .padding(.bottom, 6)
+                        EmptyCard(
+                            symbol: "moon.stars.fill",
+                            title: "No sleep yet",
+                            message: "Nights and naps appear here as the phone is put down and picked up. A night you remember can be typed in, and the editor's wake day reaches back to any date.",
+                            actionTitle: "Add a session",
+                            action: add
+                        )
+                        .padding(.top, 18)
+                    } else {
+                        ForEach(groups) { group in
+                            Text(group.month.formatted(.dateTime.month(.wide).year()))
+                                .font(.pickupMicro)
+                                .tracking(1.6)
+                                .foregroundStyle(Ink.faded)
+                                .padding(.top, 22)
+                                .padding(.bottom, 6)
 
-                        ForEach(group.entries) { entry in
-                            entryRows(entry)
-                            Rectangle()
-                                .fill(Ink.line)
-                                .frame(height: 1)
+                            ForEach(group.entries) { entry in
+                                entryRows(entry)
+                                Rectangle()
+                                    .fill(Ink.line)
+                                    .frame(height: 1)
+                            }
                         }
                     }
                 }
@@ -65,14 +71,14 @@ struct LogView: View {
             }
             .scrollIndicators(.hidden)
 
-            if let deleted {
-                undoBanner(deleted)
+            if let label = store.undoLabel {
+                UndoBanner(label: label) { store.undoLastChange() }
             }
         }
         .sheet(item: $sheet) { selection in
             switch selection {
             case .edit(let id):
-                NightSheet(nightID: id, onDelete: deletedSession)
+                NightSheet(nightID: id)
                     .environmentObject(store)
             case .create(let day, let kind):
                 NightSheet(nightID: nil, day: day, kind: kind)
@@ -92,7 +98,7 @@ struct LogView: View {
                     .foregroundStyle(Ink.dim)
             }
             Spacer()
-            IconButton(symbol: "plus", action: add)
+            IconButton(symbol: "plus", label: "Add a session", action: add)
         }
         .padding(.top, 10)
         .padding(.bottom, 4)
@@ -103,36 +109,6 @@ struct LogView: View {
         let nights = Stats.nightSessions(store.sessions).count
         let naps = Stats.napSessions(store.sessions).count
         return "\(nights) nights · \(naps) naps"
-    }
-
-    private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: "moon.stars.fill")
-                .font(.system(.largeTitle, design: .rounded, weight: .light))
-                .foregroundStyle(Ink.surface)
-            Text("No sleep yet")
-                .font(.pickupLabel)
-                .foregroundStyle(Ink.text)
-            Text("Nights and naps appear here as the phone is put down and picked up. A session you remember can be typed in instead.")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(action: add) {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                    Text("Add a session")
-                }
-                .font(.pickupHeadline)
-                .foregroundStyle(Ink.onAccent)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: Layout.rowHeight)
-                .background(Glow.sleep, in: Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(16)
-        .card()
-        .padding(.top, 18)
     }
 
     private var groups: [MonthGroup] {
@@ -340,31 +316,6 @@ struct LogView: View {
         return CGFloat(min(1, session.hours / scale))
     }
 
-    private func undoBanner(_ session: SleepSession) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "trash")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-            Text(session.kind == .nap ? "Nap deleted" : "Session deleted")
-                .font(.pickupFootnote)
-                .foregroundStyle(Ink.text)
-            Spacer(minLength: 0)
-            Button("Undo") {
-                store.restore(session)
-                clearUndo()
-            }
-            .font(.pickupHeadline)
-            .foregroundStyle(Ink.accent)
-            .frame(minHeight: Layout.minTarget)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Ink.surface, in: Capsule())
-        .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
-        .padding(.horizontal, 22)
-        .padding(.bottom, 12)
-    }
-
     // MARK: - Actions
 
     /// The + button offers last night when it is missing, since that is the gap
@@ -384,18 +335,4 @@ struct LogView: View {
         sheet = .create(day, .night)
     }
 
-    private func deletedSession(_ session: SleepSession) {
-        deleted = session
-        undoWork?.cancel()
-        undoWork = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 6 * 1_000_000_000)
-            if !Task.isCancelled { deleted = nil }
-        }
-    }
-
-    private func clearUndo() {
-        undoWork?.cancel()
-        undoWork = nil
-        deleted = nil
-    }
 }

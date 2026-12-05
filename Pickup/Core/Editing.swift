@@ -36,8 +36,9 @@ enum DraftIssue: Equatable, Sendable {
 struct NightDraft: Equatable, Sendable {
     /// The shortest session worth recording; anything below it is a doze.
     static let shortest: TimeInterval = SessionKind.napFloor
-    /// Longer than this and one of the dates is wrong.
-    static let longest: TimeInterval = 16 * 3600
+    /// Longer than this and one of the dates is wrong. The same ceiling a
+    /// session that was never stopped is recovered against.
+    static let longest: TimeInterval = SessionRecovery.longest
     /// A window this close to the sleep it holds was never measured separately.
     static let filled: TimeInterval = 120
     /// The length `blank` starts from when the evening before is unusable.

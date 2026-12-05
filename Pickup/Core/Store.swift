@@ -15,6 +15,24 @@ enum SaveOutcome: Equatable {
     case invalid(DraftIssue)
 }
 
+/// Something the phone could not do with the file the app keeps sessions in.
+enum StorageIssue: Equatable, Sendable {
+    /// A saved file was there but could not be read. A copy is kept beside it,
+    /// so the next save is never the thing that loses what was there.
+    case unreadable
+    /// The last change could not be written to the phone.
+    case unwritable
+
+    var message: String {
+        switch self {
+        case .unreadable:
+            return "Saved sleep could not be read. A copy was kept, and new sessions are saved beside it."
+        case .unwritable:
+            return "The last change could not be saved to this phone."
+        }
+    }
+}
+
 /// Owns every session on the device and decides how sleep is measured:
 /// a marked bedtime, the gap between two pickups, or Health when it knows
 /// better. A day may hold a night and any number of naps; sessions are told
@@ -36,6 +54,11 @@ final class Store: ObservableObject {
     @Published private(set) var health: HealthState = .unknown
     @Published private(set) var motion: MotionState = .unknown
     @Published private(set) var now = Date()
+    /// A storage problem worth telling someone about, cleared when a write
+    /// succeeds again.
+    @Published private(set) var storageIssue: StorageIssue?
+    /// What the last deletion or replacement was, while undo is still offered.
+    @Published private(set) var undoLabel: String?
 
 #if HEALTHKIT
     private let client = HealthClient()
@@ -50,6 +73,12 @@ final class Store: ObservableObject {
     private var importingMotion = false
     private var lastImport: Date?
     private var lastMotion: Date?
+    /// Windows the user deleted, so no import offers them back at a later
+    /// launch. Persisted beside the sessions.
+    private var deletedWindows: [DeletedWindow] = []
+    private var deletionsLoaded = false
+    private var undoAction: (@MainActor () -> Void)?
+    private var undoWork: Task<Void, Never>?
 
     /// A store over one folder. Opening the same folder again is a relaunch:
     /// the sessions, the preferences and the session still running all come
@@ -156,17 +185,30 @@ final class Store: ObservableObject {
         tracking = read(Tracking.self, "tracking.json") ?? Tracking()
         motion = motions.state
         sortSessions()
+        loadDeletions()
+    }
+
+    /// The deleted windows on their own, so a reader can refresh them without
+    /// touching sessions that an import has not saved yet.
+    private func loadDeletions() {
+        // A deletion outlives the history both imports look at, so a night the
+        // user threw away is never offered back at a later launch.
+        let now = Date()
+        deletedWindows = (read([DeletedWindow].self, "deleted.json") ?? [])
+            .filter { $0.expires > now }
+        deletionsLoaded = true
     }
 
     func refresh() async {
         load()
         now = Date()
+        syncSensorState()
 #if HEALTHKIT
         if prefs.healthRead {
             await importHealth()
         }
 #endif
-        closeIfNeeded(at: now)
+        closeRunning(at: now)
         if prefs.motionRead {
             await importMotion()
         }
@@ -205,12 +247,9 @@ final class Store: ObservableObject {
         if let bedtime = tracking.bedtime {
             let picked = min(tracking.wakeProbe ?? Date(), Date())
             let wake = max(picked, bedtime.addingTimeInterval(SessionKind.napFloor))
-            tracking.bedtime = nil
-            tracking.wakeProbe = nil
-            saveTracking()
             // The window decides what it was: a nap stays a nap. The session is
             // written now, so a relaunch can never see it as still running.
-            insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
+            finish(bedtime: bedtime, wake: wake, source: .manual)
             Feedback.success(prefs.haptics)
         } else {
             tracking.bedtime = Date()
@@ -220,14 +259,33 @@ final class Store: ObservableObject {
         }
     }
 
-    private func closeIfNeeded(at date: Date) {
+    /// Closes the session the phone was left in, if this moment is a pickup.
+    /// A session nobody stopped is a detection, not something typed in, and a
+    /// press left running for days is ended where a night would have ended.
+    func closeRunning(at date: Date) {
         if let bedtime = tracking.bedtime {
             let wake = min(tracking.wakeProbe ?? date, date)
-            guard isMorning(wake, after: bedtime) else { return }
-            tracking.bedtime = nil
-            tracking.wakeProbe = nil
-            saveTracking()
-            insert(SleepSession(bedtime: bedtime, wake: wake, source: .manual))
+            if isMorning(wake, after: bedtime) {
+                finish(bedtime: bedtime, wake: wake, source: .pickup)
+                return
+            }
+            switch SessionRecovery.resolve(
+                bedtime: bedtime,
+                now: date,
+                sessions: sessions,
+                goalHours: prefs.goalHours
+            ) {
+            case .closed(let recovered):
+                finish(bedtime: bedtime, wake: recovered, source: .pickup)
+            case .discarded:
+                // A press left running for days was a mistake, not a sleep:
+                // nothing is invented for it.
+                tracking.bedtime = nil
+                tracking.wakeProbe = nil
+                saveTracking()
+            case .none:
+                break
+            }
             return
         }
 
@@ -246,30 +304,34 @@ final class Store: ObservableObject {
         insert(session)
     }
 
+    /// Writes the session a running bedtime ended at and clears the live one.
+    private func finish(bedtime: Date, wake: Date, source: SleepSource) {
+        tracking.bedtime = nil
+        tracking.wakeProbe = nil
+        saveTracking()
+        insert(SleepSession(bedtime: bedtime, wake: wake, source: source))
+    }
+
     /// A night only ends on a pickup far enough from bedtime to be morning.
-    /// Opening the app at 3am must not end the night.
+    /// Opening the app at 3am must not end the night, and a window past the
+    /// longest night is left to `SessionRecovery` rather than closed here.
     private func isMorning(_ wake: Date, after bedtime: Date) -> Bool {
         let elapsed = wake.timeIntervalSince(bedtime)
-        guard elapsed >= 2.5 * 3600, elapsed <= 18 * 3600 else { return false }
+        guard elapsed >= 2.5 * 3600, elapsed <= NightDraft.longest else { return false }
         if elapsed >= 5 * 3600 { return true }
         let hour = Calendar.current.component(.hour, from: wake)
         return hour >= 5 && hour <= 13
     }
 
     /// A session without a marked bedtime: the phone was put down, then picked
-    /// up. Long evening gaps are nights, short daytime ones are naps.
+    /// up. Only a long evening gap is a night; a shorter daytime gap between
+    /// two app opens is a switched-off screen, not a nap, so this path never
+    /// records one. Motion history and the Nap button record naps.
     private func gapSession(from start: Date, to end: Date) -> SleepSession? {
-        if let night = SessionRules.night(start, end), !covered(night) {
-            return night
+        guard let night = SessionRules.gap(from: start, to: end), !covered(night) else {
+            return nil
         }
-        // A short gap between two app opens is a switched-off screen, not a
-        // nap. Motion is the reliable nap signal; this path needs a long rest.
-        guard prefs.napDetection,
-              let nap = SessionRules.nap(start, end),
-              nap.window >= SessionRules.gapNapFloor,
-              !covered(nap)
-        else { return nil }
-        return nap
+        return night
     }
 
     /// True when any recorded session already covers part of this window.
@@ -309,7 +371,9 @@ final class Store: ObservableObject {
         let overlapping = sessions.filter { $0.id != entry.id && SessionRules.overlaps($0, entry) }
         if !overlapping.isEmpty {
             guard replacingOverlap else { return .conflict(day: draft.day) }
-            for other in overlapping { delete(other.id) }
+            // A replacement corrects those windows rather than rejecting them,
+            // so it must not remember them as deleted.
+            for other in overlapping { remove(other.id) }
         }
 
         if let index = sessions.firstIndex(where: { $0.id == entry.id }) {
@@ -323,6 +387,20 @@ final class Store: ObservableObject {
             syncEdited(entry)
         } else {
             writeToHealth(entry)
+        }
+
+        if !overlapping.isEmpty {
+            let before = existing
+            let replaced = overlapping
+            let current = entry.id
+            offerUndo(
+                replaced.count == 1 ? "Session replaced" : "\(replaced.count) sessions replaced"
+            ) { [weak self] in
+                guard let self else { return }
+                self.remove(current)
+                for session in replaced { self.restore(session) }
+                if let before { self.restore(before) }
+            }
         }
         return .saved
     }
@@ -352,9 +430,22 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Removes a session and hands it back, so the caller can offer an undo.
+    /// Removes a session, remembers its window as one not to import again, and
+    /// offers the undo every screen shows.
     @discardableResult
     func delete(_ id: UUID) -> SleepSession? {
+        guard let removed = remove(id) else { return nil }
+        remember(removed)
+        offerUndo(removed.kind == .nap ? "Nap deleted" : "Session deleted") { [weak self] in
+            guard let self else { return }
+            self.restore(removed)
+        }
+        return removed
+    }
+
+    /// Takes a session off disk without deciding anything about its window.
+    @discardableResult
+    private func remove(_ id: UUID) -> SleepSession? {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return nil }
         let removed = sessions[index]
         sessions.remove(at: index)
@@ -366,6 +457,8 @@ final class Store: ObservableObject {
     func restore(_ session: SleepSession) {
         load()
         guard self.session(session.id) == nil else { return }
+        // Putting it back says the window was right after all.
+        forget(session)
         sessions.append(session)
         saveSessions()
         writeToHealth(session)
@@ -409,7 +502,11 @@ final class Store: ObservableObject {
         prefs.healthRead = enabled
         write(prefs, "prefs.json")
         guard enabled else { return }
-        guard await ensureAccess() else { return }
+        guard await ensureAccess() else {
+            // A switch must not stay on for access the phone has refused.
+            reflect(healthRead: false)
+            return
+        }
         lastImport = nil
         await importHealth()
     }
@@ -417,7 +514,11 @@ final class Store: ObservableObject {
     func setHealthWrite(_ enabled: Bool) async {
         prefs.healthWrite = enabled
         write(prefs, "prefs.json")
-        if enabled { _ = await ensureAccess() }
+        guard enabled else { return }
+        guard await ensureAccess() else {
+            reflect(healthWrite: false)
+            return
+        }
     }
 #endif
 
@@ -425,7 +526,11 @@ final class Store: ObservableObject {
         prefs.motionRead = enabled
         write(prefs, "prefs.json")
         guard enabled else { return }
-        guard await ensureMotion() else { return }
+        guard await ensureMotion() else {
+            // A switch must not stay on for a sensor the phone has refused.
+            reflect(motionRead: false)
+            return
+        }
         lastMotion = nil
         await importMotion()
     }
@@ -437,7 +542,7 @@ final class Store: ObservableObject {
     /// are merged; otherwise it sits beside the day's other sessions.
     private func insert(_ session: SleepSession) {
         let existing = SessionRules.matching(session, in: sessions)
-        let merged = existing.map { SleepMerge.merge($0, session) } ?? session
+        let merged = existing.map { SleepMerge.adopting($0, session) } ?? session
 
         if let existing, let index = sessions.firstIndex(where: { $0.id == existing.id }) {
             sessions[index] = merged
@@ -515,7 +620,11 @@ final class Store: ObservableObject {
     private func importHealth() async {
         guard !importing else { return }
         if let lastImport, Date().timeIntervalSince(lastImport) < 600 { return }
-        guard await ensureAccess() else { return }
+        guard await ensureAccess() else {
+            // Keep the switch honest in this launch, not only the next one.
+            syncSensorState()
+            return
+        }
         importing = true
         defer { importing = false }
 
@@ -530,9 +639,12 @@ final class Store: ObservableObject {
                 source: .health,
                 stages: item.stages
             )
+            guard !isIgnored(session) else { continue }
             if let existing = SessionRules.matching(session, in: sessions),
                let index = sessions.firstIndex(where: { $0.id == existing.id }) {
-                sessions[index] = SleepMerge.merge(existing, session)
+                // The row keeps the identity its Health samples were written
+                // under, or the next edit would orphan them.
+                sessions[index] = SleepMerge.adopting(existing, session)
             } else {
                 sessions.append(session)
             }
@@ -563,7 +675,11 @@ final class Store: ObservableObject {
         if let lastMotion, Date().timeIntervalSince(lastMotion) < 600 { return }
         guard motion != .denied, motion != .unavailable else { return }
         if motion == .unknown {
-            guard await ensureMotion() else { return }
+            guard await ensureMotion() else {
+                // Keep the switch honest in this launch, not only the next one.
+                syncSensorState()
+                return
+            }
         }
 
         importingMotion = true
@@ -575,10 +691,12 @@ final class Store: ObservableObject {
 
         var changed = false
         for rest in rests {
-            guard !overlapsLive(rest), let session = motionSession(rest) else { continue }
+            guard !overlapsLive(rest), let session = motionSession(rest), !isIgnored(session) else {
+                continue
+            }
             if let existing = SessionRules.matching(session, in: sessions),
                let index = sessions.firstIndex(where: { $0.id == existing.id }) {
-                let merged = SleepMerge.merge(sessions[index], session)
+                let merged = SleepMerge.adopting(sessions[index], session)
                 guard merged != sessions[index] else { continue }
                 sessions[index] = merged
             } else {
@@ -603,6 +721,104 @@ final class Store: ObservableObject {
         return session
     }
 
+    // MARK: - Deletions, undo, and refused sensors
+
+    /// Whether an automatically detected record of this window is one the user
+    /// deleted. Both imports ask before writing, so a deletion survives a
+    /// relaunch and the history each sensor keeps.
+    func isIgnored(_ candidate: SleepSession) -> Bool {
+        // Only the deletion list, never the sessions: this is asked inside an
+        // import loop that has appended sessions it has not saved yet.
+        if !deletionsLoaded { loadDeletions() }
+        let now = Date()
+        return deletedWindows.contains { $0.expires > now && covers($0, candidate) }
+    }
+
+    /// A window counts as the same sleep when most of the shorter one is shared,
+    /// so a re-detected night is skipped while a nearby nap still gets through.
+    private func covers(_ window: DeletedWindow, _ candidate: SleepSession) -> Bool {
+        let shared = SessionRules.overlap(window.session, candidate)
+        let shortest = min(window.window, candidate.window)
+        guard shortest > 0 else { return false }
+        return shared >= shortest * 0.5
+    }
+
+    private func remember(_ session: SleepSession) {
+        if !deletionsLoaded { loadDeletions() }
+        deletedWindows.removeAll { covers($0, session) }
+        deletedWindows.append(
+            DeletedWindow(bedtime: session.bedtime, wake: session.wake)
+        )
+        deletedWindows.removeAll { $0.expires <= Date() }
+        write(deletedWindows, "deleted.json")
+    }
+
+    private func forget(_ session: SleepSession) {
+        if !deletionsLoaded { loadDeletions() }
+        let before = deletedWindows.count
+        deletedWindows.removeAll { covers($0, session) }
+        guard deletedWindows.count != before else { return }
+        write(deletedWindows, "deleted.json")
+    }
+
+    /// The banner every screen shows: what was just removed and how to put it
+    /// back. A replacement hands back everything it removed.
+    private func offerUndo(_ label: String, _ action: @escaping @MainActor () -> Void) {
+        undoWork?.cancel()
+        undoLabel = label
+        undoAction = action
+        undoWork = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            clearUndo()
+        }
+    }
+
+    func undoLastChange() {
+        let action = undoAction
+        clearUndo()
+        action?()
+    }
+
+    func clearUndo() {
+        undoWork?.cancel()
+        undoWork = nil
+        undoAction = nil
+        undoLabel = nil
+    }
+
+    /// A stored preference must not claim tracking the phone will never do.
+    private func syncSensorState() {
+#if HEALTHKIT
+        if prefs.healthRead, health == .denied || health == .unavailable {
+            prefs.healthRead = false
+            prefs.healthWrite = false
+            write(prefs, "prefs.json")
+        }
+#endif
+        if prefs.motionRead, motion == .denied || motion == .unavailable {
+            prefs.motionRead = false
+            write(prefs, "prefs.json")
+        }
+    }
+
+    private func reflect(motionRead: Bool) {
+        prefs.motionRead = motionRead
+        write(prefs, "prefs.json")
+    }
+
+#if HEALTHKIT
+    private func reflect(healthRead: Bool) {
+        prefs.healthRead = healthRead
+        write(prefs, "prefs.json")
+    }
+
+    private func reflect(healthWrite: Bool) {
+        prefs.healthWrite = healthWrite
+        write(prefs, "prefs.json")
+    }
+#endif
+
     // MARK: - Persistence
 
     private func sortSessions() {
@@ -621,12 +837,36 @@ final class Store: ObservableObject {
     private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
         let url = folder.appendingPathComponent(name)
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            // Only the log is worth raising: preferences and tracking can be
+            // rebuilt, but a session file that could not be read cannot.
+            guard name == "nights.json" else { return nil }
+            // Keep the unreadable file: it is the only copy of what was there,
+            // and the next save must not be the thing that loses it.
+            let backup = folder.appendingPathComponent("\(name).unreadable")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: url, to: backup)
+            storageIssue = .unreadable
+            return nil
+        }
     }
 
     private func write<T: Encodable>(_ value: T, _ name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
+        guard let data = try? JSONEncoder().encode(value) else {
+            storageIssue = .unwritable
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // Atomic: a failed write leaves the last good file in place.
+            try data.write(to: folder.appendingPathComponent(name), options: .atomic)
+            // Only a saved log clears the warning: a preference write must not
+            // hide that the sessions themselves were never written.
+            if name == "nights.json", storageIssue == .unwritable { storageIssue = nil }
+        } catch {
+            storageIssue = .unwritable
+        }
     }
 }

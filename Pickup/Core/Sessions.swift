@@ -40,10 +40,6 @@ enum SessionRules {
     /// the same rest.
     static let sameSleep: TimeInterval = 2 * 60
 
-    /// The shortest phone-down gap worth calling a nap. Motion can see a
-    /// twenty minute nap; a gap between app opens needs to be clearly a rest.
-    static let gapNapFloor: TimeInterval = 90 * 60
-
     /// A still phone is weaker evidence by day than at night: a desk, a
     /// cinema and a nap look the same. Rests shorter than this are left out of
     /// motion detection; the Naps setting turns the rest off.
@@ -99,6 +95,18 @@ enum SessionRules {
         let ended = calendar.component(.hour, from: end)
         guard started >= 6, ended <= 23 else { return nil }
         return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .nap)
+    }
+
+    /// What a gap between two app opens means. Only a long evening gap is a
+    /// night; a shorter daytime gap is a switched-off screen, not a rest, so
+    /// naps are never inferred here. Motion history and the Nap button are what
+    /// record a nap.
+    static func gap(
+        from start: Date,
+        to end: Date,
+        calendar: Calendar = .current
+    ) -> SleepSession? {
+        night(start, end, calendar: calendar)
     }
 
     /// What a rest window means: a night when it looks like one, a nap when it
@@ -176,5 +184,73 @@ enum SleepDays {
         let found = sessions.filter { calendar.isDate($0.day, inSameDayAs: target) }
         guard !found.isEmpty else { return nil }
         return SleepDay(day: target, sessions: found)
+    }
+}
+
+/// What a session that was started and never ended becomes.
+enum Recovery: Equatable, Sendable {
+    /// Still a plausible sleep that has not ended yet.
+    case none
+    /// A sleep that ended at this time.
+    case closed(Date)
+    /// A press left running for longer than any sleep: nothing should be stored.
+    case discarded
+}
+
+/// Ends a live session nobody stopped. A forgotten press must not follow the
+/// user around for days, and it must not become a record for a sleep that never
+/// happened either.
+enum SessionRecovery {
+    /// Longer than any night the app records; the editor's own ceiling.
+    static let longest: TimeInterval = 16 * 3600
+
+    /// What to do with a session still open when the app next sees it. Past the
+    /// longest plausible sleep it is closed at the wake time the pattern keeps
+    /// returning to, so the record reads like a night and the review banner
+    /// offers to correct it. When even that cannot make a plausible night, the
+    /// press was a mistake and nothing is stored for it.
+    static func resolve(
+        bedtime: Date,
+        now: Date,
+        sessions: [SleepSession],
+        goalHours: Double,
+        calendar: Calendar = .current
+    ) -> Recovery {
+        guard now.timeIntervalSince(bedtime) > longest else { return .none }
+        guard let wake = usualWake(
+            after: bedtime,
+            sessions: sessions,
+            goalHours: goalHours,
+            now: now,
+            calendar: calendar
+        ) else { return .discarded }
+        let window = wake.timeIntervalSince(bedtime)
+        guard window >= SessionKind.napCeiling, window <= longest else { return .discarded }
+        return .closed(wake)
+    }
+
+    /// The usual wake on the morning after the bedtime, or the goal's length
+    /// when there is nothing to learn from, as long as it has already happened.
+    private static func usualWake(
+        after bedtime: Date,
+        sessions: [SleepSession],
+        goalHours: Double,
+        now: Date,
+        calendar: Calendar
+    ) -> Date? {
+        if let morning = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: bedtime)),
+           let typical = Stats.typicalWake(sessions) {
+            let parts = calendar.dateComponents([.hour, .minute], from: typical)
+            if let wake = calendar.date(
+                bySettingHour: parts.hour ?? 7,
+                minute: parts.minute ?? 0,
+                second: 0,
+                of: morning
+            ), wake > bedtime, wake <= now {
+                return wake
+            }
+        }
+        let goal = bedtime.addingTimeInterval(min(12, max(4, goalHours)) * 3600)
+        return goal <= now ? goal : nil
     }
 }

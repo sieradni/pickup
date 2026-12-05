@@ -30,6 +30,10 @@
 	<string>Pickup saves the nights it detects to Health.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Pickup reads motion to tell when the phone was put down and picked up again.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.sieradni.pickup.probe</string>

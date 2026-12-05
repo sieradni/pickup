@@ -47,7 +47,9 @@ windows rather than by the day, so a nap can sit beside the night it followed.
 Motion history is read each launch, since iOS keeps seven days of it, and any
 rest of twenty minutes or more is classified. Anything the app gets wrong is
 two taps from correct, and a session can be typed in by hand from Log: the +
-button, the add row under a day, or any day shown as having no sleep. The
+button, the add row under a day, or any day shown as having no sleep. Deleting
+asks first and can be undone from any screen, and a removed window is
+remembered, so neither Motion nor Health offers it back at the next launch. The
 editor has a Night/Nap switch, bed, wake, time asleep and a note.
 
 A new session opens on the app's own guess rather than a fixed 23:00: the middle

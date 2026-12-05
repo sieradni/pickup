@@ -176,3 +176,27 @@ struct Tracking: Codable, Equatable, Sendable {
     var lastActive: Date?
     var wakeProbe: Date?
 }
+
+/// A window the user deleted. Both imports look back in time — motion for a
+/// week, Health for four months — so a deletion has to be remembered at least
+/// as long, or a night that was thrown away returns at the next launch.
+struct DeletedWindow: Codable, Equatable, Sendable {
+    /// Past both horizons: the longest lookback the app does is 120 days.
+    static let lifetime: TimeInterval = 150 * 24 * 3600
+
+    var bedtime: Date
+    var wake: Date
+    var expires: Date
+
+    var window: TimeInterval { max(0, wake.timeIntervalSince(bedtime)) }
+
+    var session: SleepSession {
+        SleepSession(bedtime: bedtime, wake: wake, source: .manual)
+    }
+
+    init(bedtime: Date, wake: Date, expires: Date = Date().addingTimeInterval(DeletedWindow.lifetime)) {
+        self.bedtime = bedtime
+        self.wake = wake
+        self.expires = expires
+    }
+}

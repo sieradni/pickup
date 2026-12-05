@@ -7,6 +7,8 @@ struct NightRef: Identifiable, Hashable {
 /// Every round icon button in the app, always at least the minimum target.
 struct IconButton: View {
     var symbol: String
+    /// What the button does. A glyph alone names nothing to VoiceOver.
+    var label: String
     var diameter: CGFloat = Layout.minTarget
     var action: () -> Void
 
@@ -21,6 +23,7 @@ struct IconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -264,5 +267,97 @@ struct CardBackground: ViewModifier {
 extension View {
     func card(radius: CGFloat = 22) -> some View {
         modifier(CardBackground(radius: radius))
+    }
+}
+
+/// The one undo after a session is removed, so deleting reads the same from
+/// Now, Trends and Log.
+struct UndoBanner: View {
+    var label: String
+    var undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "trash")
+                .font(.pickupCaption)
+                .foregroundStyle(Ink.dim)
+            Text(label)
+                .font(.pickupFootnote)
+                .foregroundStyle(Ink.text)
+            Spacer(minLength: 0)
+            Button("Undo", action: undo)
+                .font(.pickupHeadline)
+                .foregroundStyle(Ink.accent)
+                .frame(minHeight: Layout.minTarget)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Ink.surface, in: Capsule())
+        .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
+        .padding(.horizontal, 22)
+        .padding(.bottom, 12)
+    }
+}
+
+/// The first-run card Now, Trends and Log share, so an empty screen always says
+/// the same thing about what will fill it.
+struct EmptyCard: View {
+    var symbol: String
+    var title: String
+    var message: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(.largeTitle, design: .rounded, weight: .light))
+                .foregroundStyle(Ink.surface)
+            Text(title)
+                .font(.pickupLabel)
+                .foregroundStyle(Ink.text)
+            Text(message)
+                .font(.pickupCaption)
+                .foregroundStyle(Ink.dim)
+                .fixedSize(horizontal: false, vertical: true)
+            if let actionTitle, let action {
+                Button(action: action) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus")
+                        Text(actionTitle)
+                    }
+                    .font(.pickupHeadline)
+                    .foregroundStyle(Ink.onAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: Layout.rowHeight)
+                    .background(Glow.sleep, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .card()
+    }
+}
+
+/// A save or read that failed, said out loud instead of showing an empty log.
+struct StorageNotice: View {
+    var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.pickupMicro)
+            Text(text)
+                .font(.pickupCaption)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Ink.warning)
+        .padding(12)
+        .background(
+            Ink.warning.opacity(0.08),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
     }
 }

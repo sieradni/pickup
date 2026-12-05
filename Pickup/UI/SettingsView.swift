@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
@@ -75,6 +76,24 @@ struct SettingsView: View {
     /// Health rows only exist in the build that carries the capability.
     private var sensorsCard: some View {
         VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock.fill")
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .frame(width: 22)
+#if HEALTHKIT
+                Text("Motion and Health are read on this phone and stay on it. Nothing is uploaded.")
+#else
+                Text("Motion is read on this phone and stays on it. Nothing is uploaded.")
+#endif
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.faded)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            divider
 #if HEALTHKIT
             toggleRow(
                 symbol: "heart.fill",
@@ -115,12 +134,18 @@ struct SettingsView: View {
 #if HEALTHKIT
             if store.health == .denied || store.health == .unavailable {
                 divider
-                warning(store.health == .denied ? "Denied" : "Unavailable")
+                warning(
+                    store.health == .denied ? "Health access is off." : "Health is not available on this device.",
+                    canOpenSettings: store.health == .denied
+                )
             }
 #endif
             if store.motion == .denied || store.motion == .unavailable {
                 divider
-                warning(store.motion == .denied ? "Denied" : "Unavailable")
+                warning(
+                    store.motion == .denied ? "Motion access is off." : "Motion is not available on this device.",
+                    canOpenSettings: store.motion == .denied
+                )
             }
         }
         .card(radius: 20)
@@ -132,6 +157,10 @@ struct SettingsView: View {
 
     private var miscCard: some View {
         VStack(spacing: 0) {
+            if let issue = store.storageIssue {
+                warning(issue.message)
+                divider
+            }
             toggleRow(
                 symbol: "iphone.radiowaves.left.and.right",
                 title: "Haptics",
@@ -160,17 +189,29 @@ struct SettingsView: View {
         .card(radius: 20)
     }
 
-    private func warning(_ text: String) -> some View {
+    private func warning(_ text: String, canOpenSettings: Bool = false) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.pickupMicro)
             Text(text)
                 .font(.pickupCaption)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if canOpenSettings {
+                Button("Settings") { openSettings() }
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.accent)
+                    .frame(minHeight: Layout.minTarget)
+            }
         }
         .foregroundStyle(Ink.warning)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    private func openSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     private func toggleRow(symbol: String, title: String, isOn: Binding<Bool>) -> some View {

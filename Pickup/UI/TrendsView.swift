@@ -9,22 +9,35 @@ struct TrendsView: View {
     private let ranges = [14, 30, 90]
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             NightSky()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
-                    picker
-                    chartCard
-                    tiles
-                    stages
-                    insightList
+                    if store.sessions.isEmpty {
+                        EmptyCard(
+                            symbol: "chart.bar.xaxis",
+                            title: "No trends yet",
+                            message: "Averages, regularity and sleep debt appear here once there is a night to read them from."
+                        )
+                        .padding(.top, 8)
+                    } else {
+                        picker
+                        chartCard
+                        tiles
+                        stages
+                        insightList
+                    }
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 10)
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+
+            if let label = store.undoLabel {
+                UndoBanner(label: label) { store.undoLastChange() }
+            }
         }
         .sheet(item: $editing) { ref in
             NightSheet(nightID: ref.id).environmentObject(store)
@@ -142,7 +155,7 @@ struct TrendsView: View {
             Tile(
                 symbol: "hourglass",
                 value: "\(Fmt.hours(Stats.debt(current, goalHours: store.prefs.goalHours, days: min(range, 7), now: store.now)))h",
-                label: "debt",
+                label: "debt · 7d",
                 tint: Ink.warning
             )
             Tile(symbol: "checkmark.circle", value: coverage, label: "logged")
@@ -167,7 +180,8 @@ struct TrendsView: View {
     }
 
     private var regularity: String {
-        guard let value = Stats.sri(store.sessions) else { return "—" }
+        // Regularity follows the range picker like every tile beside it.
+        guard let value = Stats.sri(store.sessions, days: range, now: store.now) else { return "—" }
         return "\(Int(max(0, value).rounded()))%"
     }
 

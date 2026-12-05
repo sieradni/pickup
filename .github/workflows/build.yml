@@ -64,6 +64,9 @@ jobs:
       - name: Design guard
         run: python3 scripts/design.py
 
+      - name: Plist guard
+        run: python3 scripts/plist.py
+
       - name: Build both configurations
         run: |
           set -o pipefail
