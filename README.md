@@ -36,7 +36,7 @@ one stops launching after 7 days unless SideStore refreshes it.
 | Motion history: the phone starts moving again | wake time |
 | Motion history: short movement inside a night | awake time inside the session, so a trip out of bed does not cut the night in two |
 | A rest under three hours, by day | a nap, when it lasts at least 45 minutes |
-| Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period inside the session |
+| Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period inside the session, after the first half hour |
 | Marked bedtime, or the last time the phone was used | bedtime when motion is unavailable |
 | A background probe aimed at your usual wake time, else the next app open | wake time when motion is unavailable |
 | Apple Health sleep samples (Health build only) | stages and correcting the window |
@@ -61,8 +61,9 @@ thrown away, as long as the phone settles again by 06:00. Movement after that,
 or for longer than forty-five minutes, ends the night as it always did: a phone
 left on a table after getting up is not more sleep. Phone use counts the same
 way: when Pickup is opened, or the background probe finds the phone unlocked,
-well before your usual wake, that moment is an awake period inside the night
-rather than the wake that ends it.
+at least half an hour after bed and well before your usual wake, that moment
+is an awake period inside the night rather than the wake that ends it. The
+first half hour is taken as falling asleep, so it adds no awake time.
 Opening the app at 03:00 keeps the night that began at 23:00, and the session
 it closes says how long you were awake inside it. iOS does not show a
 background app what other apps do, so this is a lower bound on awake time, not
