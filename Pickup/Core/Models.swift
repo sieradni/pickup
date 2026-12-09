@@ -175,6 +175,32 @@ struct Tracking: Codable, Equatable, Sendable {
     var bedtime: Date?
     var lastActive: Date?
     var wakeProbe: Date?
+    /// Times the phone was in use while a sleep was running, so a waking inside
+    /// a night is recorded instead of being lost.
+    var awake: [AwakeMark] = []
+
+    init(bedtime: Date? = nil, lastActive: Date? = nil, wakeProbe: Date? = nil, awake: [AwakeMark] = []) {
+        self.bedtime = bedtime
+        self.lastActive = lastActive
+        self.wakeProbe = wakeProbe
+        self.awake = awake
+    }
+}
+
+/// Every field decodes on its own, so a file written before a field existed
+/// still restores the sleep that was running when the app closed.
+extension Tracking {
+    private enum Key: String, CodingKey {
+        case bedtime, lastActive, wakeProbe, awake
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        bedtime = try? container.decodeIfPresent(Date.self, forKey: .bedtime)
+        lastActive = try? container.decodeIfPresent(Date.self, forKey: .lastActive)
+        wakeProbe = try? container.decodeIfPresent(Date.self, forKey: .wakeProbe)
+        awake = (try? container.decodeIfPresent([AwakeMark].self, forKey: .awake)) ?? []
+    }
 }
 
 /// A window the user deleted. Both imports look back in time — motion for a

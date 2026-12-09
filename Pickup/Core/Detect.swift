@@ -12,7 +12,8 @@ enum SleepMerge {
         if a.source != .health, b.source != .health {
             if a.source == .manual, b.source != .manual { return keepingReview(a, a, b) }
             if b.source == .manual, a.source != .manual { return keepingReview(b, a, b) }
-            return keepingReview(a.window >= b.window ? a : b, a, b)
+            let chosen = a.window >= b.window ? a : b
+            return keepingReview(withAwake(chosen, a, b), a, b)
         }
 
         let health = a.source == .health ? a : b
@@ -49,6 +50,24 @@ enum SleepMerge {
     static func adopting(_ existing: SleepSession, _ incoming: SleepSession) -> SleepSession {
         var result = merge(existing, incoming)
         result.id = existing.id
+        return result
+    }
+
+    /// Movement seen inside a night is the same night seen twice: keep the
+    /// longer window, and the awake time either record found inside it. A
+    /// session typed in is left as it was typed.
+    private static func withAwake(
+        _ chosen: SleepSession,
+        _ a: SleepSession,
+        _ b: SleepSession
+    ) -> SleepSession {
+        guard chosen.source == .pickup else { return chosen }
+        let found = (a.stages + b.stages).filter { $0.kind == .awake }
+        let stages = PhoneUse.awake([], plus: found, from: chosen.bedtime, to: chosen.wake)
+        guard !stages.isEmpty else { return chosen }
+        var result = chosen
+        result.stages = stages
+        result.asleep = max(0, chosen.window - stages.reduce(0) { $0 + $1.duration })
         return result
     }
 

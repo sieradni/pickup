@@ -148,6 +148,9 @@ struct NowView: View {
         case .health:
             return "Apple Health already had this sleep. Keep it, or correct the times."
         case .pickup:
+            if session.awake >= 10 * 60 {
+                return "Recorded from your phone, with \(Fmt.duration(session.awake)) awake inside. Keep it, or correct the times."
+            }
             return "The app recorded this from your phone. Keep it, or correct the times."
         case .manual:
             return "Typed in by you."

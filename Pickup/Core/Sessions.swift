@@ -66,6 +66,13 @@ enum SessionRules {
             .flatMap { overlap($0, session) > sameSleep ? $0 : nil }
     }
 
+    /// The earliest clock hour a bedtime reads as a night. An early night at
+    /// 19:00 is a night, not an evening rest.
+    static let nightStartHour = 19
+    /// The latest a daytime rest can end and still be a nap. A rest that runs
+    /// past it is the evening, not a nap.
+    static let napEndHour = 21
+
     /// A night is the phone down in the evening and up in the morning, long
     /// enough that the day was spent asleep.
     static func night(
@@ -77,7 +84,7 @@ enum SessionRules {
         guard window >= SessionKind.napCeiling, window <= 16 * 3600 else { return nil }
         let started = calendar.component(.hour, from: start)
         let ended = calendar.component(.hour, from: end)
-        guard started >= 20 || started <= 5 else { return nil }
+        guard started >= nightStartHour || started <= 5 else { return nil }
         guard ended >= 4, ended <= 15 else { return nil }
         return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .night)
     }
@@ -92,9 +99,22 @@ enum SessionRules {
         guard window >= SessionKind.napFloor, window < SessionKind.napCeiling else { return nil }
         guard calendar.isDate(start, inSameDayAs: end) else { return nil }
         let started = calendar.component(.hour, from: start)
-        let ended = calendar.component(.hour, from: end)
-        guard started >= 6, ended <= 23 else { return nil }
+        // The cut-off is minute-precise: a rest that ends at 21:00 is a nap,
+        // one that ends at 21:01 is not.
+        guard started >= 6, atOrBefore(napEndHour, end, calendar: calendar) else { return nil }
         return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .nap)
+    }
+
+    /// Whether a time is at or before an hour of its own day.
+    private static func atOrBefore(
+        _ hour: Int,
+        _ date: Date,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard let cutoff = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date) else {
+            return false
+        }
+        return date <= cutoff
     }
 
     /// What a gap between two app opens means. Only a long evening gap is a
@@ -111,15 +131,56 @@ enum SessionRules {
 
     /// What a rest window means: a night when it looks like one, a nap when it
     /// is short and daytime, and nothing for the rest of the day's stillness.
+    /// Movement the rest survived is kept inside it as awake time.
     static func session(
         from rest: MotionRest,
         calendar: Calendar = .current
     ) -> SleepSession? {
-        if let overnight = night(rest.start, rest.end, calendar: calendar) { return overnight }
-        guard let candidate = nap(rest.start, rest.end, calendar: calendar),
-              candidate.window >= motionNapFloor
-        else { return nil }
-        return candidate
+        let found: SleepSession?
+        if let overnight = night(rest.start, rest.end, calendar: calendar) {
+            found = overnight
+        } else if let candidate = nap(rest.start, rest.end, calendar: calendar),
+                  candidate.window >= motionNapFloor {
+            found = candidate
+        } else {
+            found = nil
+        }
+        guard let session = found else { return nil }
+        return withAwake(session, rest.awake)
+    }
+
+    /// Puts the movement that did not end the rest inside it as awake time, so
+    /// the night keeps its length and the editor can show where the waking was.
+    private static func withAwake(_ session: SleepSession, _ awake: [AwakeSpan]) -> SleepSession {
+        let stages = awake
+            .filter { $0.start >= session.bedtime && $0.end <= session.wake && $0.duration >= 60 }
+            .map { Stage(kind: .awake, start: $0.start, end: $0.end) }
+        guard !stages.isEmpty else { return session }
+        var result = session
+        result.stages = stages
+        result.asleep = max(0, session.window - stages.reduce(0) { $0 + $1.duration })
+        return result
+    }
+
+    /// A gap between two app opens that is not a night yet but holds one: the
+    /// phone was put down in the evening and turned on again in the small hours.
+    /// Its onset must be kept, or the night that follows is cut in two and
+    /// starts at the time of the waking.
+    static func nightInProgress(
+        from start: Date,
+        to end: Date,
+        calendar: Calendar = .current
+    ) -> Bool {
+        let window = end.timeIntervalSince(start)
+        guard window >= 1.5 * 3600 else { return false }
+        let started = calendar.component(.hour, from: start)
+        let ended = calendar.component(.hour, from: end)
+        // Deep night only: an app open at half past midnight is still evening
+        // use, and moving the bedtime there is what the app means by last use.
+        // The window is an interval, so a gap that crosses midnight reads the
+        // same as one inside the evening.
+        guard ended >= 2, ended <= 5 else { return false }
+        return started >= 19 || started <= 5
     }
 }
 

@@ -5,6 +5,7 @@ struct LogView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var sheet: LogSheet?
+    @State private var cleaning = false
 
     private enum LogSheet: Identifiable {
         case edit(UUID)
@@ -39,6 +40,7 @@ struct LogView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
+                    detectedBar
                     if store.sessions.isEmpty {
                         EmptyCard(
                             symbol: "moon.stars.fill",
@@ -85,6 +87,56 @@ struct LogView: View {
                     .environmentObject(store)
             }
         }
+    }
+
+    /// Auto-detected sessions are easy to clear in one action: a week of eager
+    /// naps should not need a week of taps.
+    @ViewBuilder
+    private var detectedBar: some View {
+        let count = store.detected().count
+        if count > 0 {
+            HStack(spacing: 10) {
+                Image(systemName: "wand.and.stars")
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded)
+                Text(count == 1 ? "1 session detected by the app" : "\(count) sessions detected by the app")
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Button("Clean up") { cleaning = true }
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.accent)
+                    .frame(minHeight: Layout.minTarget)
+            }
+            .padding(.top, 6)
+            .confirmationDialog(
+                "Clean up detected sessions",
+                isPresented: $cleaning,
+                titleVisibility: .visible
+            ) {
+                let naps = store.detected(kind: .nap).count
+                if naps > 0 {
+                    Button(napLabel(naps), role: .destructive) {
+                        store.deleteDetected(kind: .nap)
+                    }
+                }
+                Button(allLabel(count), role: .destructive) {
+                    store.deleteDetected()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Only sessions the app recorded itself are removed. Sessions you typed in, and ones from Apple Health, are kept. Removed times are not detected again, and Undo brings them back for a few seconds.")
+            }
+        }
+    }
+
+    private func napLabel(_ count: Int) -> String {
+        count == 1 ? "Remove 1 detected nap" : "Remove \(count) detected naps"
+    }
+
+    private func allLabel(_ count: Int) -> String {
+        count == 1 ? "Remove 1 detected session" : "Remove all \(count) detected sessions"
     }
 
     private var header: some View {

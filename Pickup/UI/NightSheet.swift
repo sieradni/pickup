@@ -213,8 +213,12 @@ struct NightSheet: View {
     @ViewBuilder
     private var stageBar: some View {
         let segments = draft.stages.filter { $0.duration > 60 }
+        // A detected night carries only the awake stretches the phone saw, so a
+        // stage layout would draw them as the whole night. It falls back to the
+        // efficiency bar until there is a real sleep stage to draw beside them.
+        let measured = segments.contains { $0.kind != .awake }
         GeometryReader { geo in
-            if segments.isEmpty {
+            if !measured {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Ink.surface)
                     Capsule()

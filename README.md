@@ -34,7 +34,9 @@ one stops launching after 7 days unless SideStore refreshes it.
 | --- | --- |
 | Motion history: the phone stops moving | bedtime, including nights you never opened the app for |
 | Motion history: the phone starts moving again | wake time |
+| Motion history: short movement inside a night | awake time inside the session, so a trip out of bed does not cut the night in two |
 | A rest under three hours, by day | a nap, when it lasts at least 45 minutes |
+| Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period inside the session |
 | Marked bedtime, or the last time the phone was used | bedtime when motion is unavailable |
 | A background probe aimed at your usual wake time, else the next app open | wake time when motion is unavailable |
 | Apple Health sleep samples (Health build only) | stages and correcting the window |
@@ -51,6 +53,32 @@ button, the add row under a day, or any day shown as having no sleep. Deleting
 asks first and can be undone from any screen, and a removed window is
 remembered, so neither Motion nor Health offers it back at the next launch. The
 editor has a Night/Nap switch, bed, wake, time asleep and a note.
+
+A night stays one record when it is interrupted. Movement of up to forty-five
+minutes inside a night already under way — a trip to the bathroom — is kept as
+awake time instead of splitting the sleep, so the hours before it are not
+thrown away, as long as the phone settles again by 06:00. Movement after that,
+or for longer than forty-five minutes, ends the night as it always did: a phone
+left on a table after getting up is not more sleep. Phone use counts the same
+way: when Pickup is opened, or the background probe finds the phone unlocked,
+well before your usual wake, that moment is an awake period inside the night
+rather than the wake that ends it.
+Opening the app at 03:00 keeps the night that began at 23:00, and the session
+it closes says how long you were awake inside it. iOS does not show a
+background app what other apps do, so this is a lower bound on awake time, not
+a full record of it. A bedtime from 19:00 counts as a night, and a daytime rest
+that ends after 21:00 is the evening, not a nap.
+
+Two shapes still fall outside these rules. A sleep that starts between 06:00
+and 19:00 — a night shift, for example — is not recorded as a night unless you
+enter it. And a phone that sits still on a table during the day can look like a
+nap; the 45-minute floor and the 21:00 cut-off reduce that, but they cannot
+remove it.
+
+Every session the app detected can be cleared in bulk: Log says how many there
+are, and Clean up removes all of them or only the naps, after one question.
+Sessions typed in by hand and sessions from Apple Health are kept, the removed
+windows are not detected again, and one Undo restores the lot.
 
 A new session opens on the app's own guess rather than a fixed 23:00: the middle
 of your recent nights, your last night, or the last time you used the phone,

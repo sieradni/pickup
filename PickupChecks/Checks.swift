@@ -223,6 +223,229 @@ final class DetectionChecks: XCTestCase {
         XCTAssertEqual(shape?.deep ?? 0, 60.0 / 448.0, accuracy: 0.000001)
     }
 
+    // MARK: - Movement inside a night
+
+    func testABathroomTripDoesNotSplitTheNight() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 3), kind: .active),
+            MotionSample(start: at(1, 3, 20), kind: .still),
+            MotionSample(start: at(1, 7), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 8))
+
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.start, at(0, 22))
+        XCTAssertEqual(runs.first?.end, at(1, 7))
+        XCTAssertEqual(runs.first?.awakeTime ?? 0, 20 * 60, accuracy: 1)
+
+        guard let rest = runs.first, let session = SessionRules.session(from: rest) else {
+            return XCTFail("the night was not recorded")
+        }
+        XCTAssertEqual(session.kind, .night)
+        XCTAssertEqual(session.window, at(1, 7).timeIntervalSince(at(0, 22)), accuracy: 1)
+        XCTAssertEqual(session.asleep, session.window - 20 * 60, accuracy: 1)
+        XCTAssertEqual(session.stages.filter { $0.kind == .awake }.count, 1)
+    }
+
+    func testMovementLongerThanTheBridgeStillEndsTheNight() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 3), kind: .active),
+            MotionSample(start: at(1, 5), kind: .still),
+            MotionSample(start: at(1, 8), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 9))
+
+        // The stretch before the long waking ends too early to be a night, so
+        // only the sleep after it is kept, and the two are not one rest.
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertEqual(runs.map(\.end), [at(1, 3), at(1, 8)])
+    }
+
+    func testGettingUpAndLeavingThePhoneEndsTheNight() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 7), kind: .active),
+            MotionSample(start: at(1, 7, 30), kind: .still),
+            MotionSample(start: at(1, 12, 30), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 13))
+
+        // The stillness of an empty room after the morning is not more sleep.
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertEqual(runs.first?.end, at(1, 7))
+        XCTAssertEqual(runs.first?.awakeTime, 0)
+    }
+
+    func testADaytimeRestIsNotBridgedIntoANap() {
+        let samples = [
+            MotionSample(start: at(0, 13), kind: .still),
+            MotionSample(start: at(0, 13, 30), kind: .active),
+            MotionSample(start: at(0, 13, 40), kind: .still),
+            MotionSample(start: at(0, 15), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(0, 16))
+
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertEqual(runs.first?.awakeTime, 0)
+    }
+
+    func testMovementOfExactlyTheBridgeIsKept() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 3), kind: .active),
+            MotionSample(start: at(1, 3).addingTimeInterval(RestRuns.bridge), kind: .still),
+            MotionSample(start: at(1, 7), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 8))
+
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.start, at(0, 22))
+        XCTAssertEqual(runs.first?.end, at(1, 7))
+        XCTAssertEqual(runs.first?.awakeTime ?? 0, RestRuns.bridge, accuracy: 1)
+    }
+
+    func testMovementPastTheBridgeEndsTheNight() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 3), kind: .active),
+            MotionSample(start: at(1, 3).addingTimeInterval(RestRuns.bridge + 1), kind: .still),
+            MotionSample(start: at(1, 7), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 8))
+
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertEqual(runs.first?.end, at(1, 3))
+    }
+
+    func testTheNightIsBridgedWhenItSettlesExactlyAtSix() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 5, 40), kind: .active),
+            MotionSample(start: at(1, 6), kind: .still),
+            MotionSample(start: at(1, 8), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 9))
+
+        XCTAssertEqual(runs.count, 1)
+        XCTAssertEqual(runs.first?.end, at(1, 8))
+        XCTAssertEqual(runs.first?.awakeTime ?? 0, 20 * 60, accuracy: 1)
+    }
+
+    func testTheNightIsNotBridgedWhenItSettlesAfterSix() {
+        let samples = [
+            MotionSample(start: at(0, 22), kind: .still),
+            MotionSample(start: at(1, 5, 40), kind: .active),
+            MotionSample(start: at(1, 6).addingTimeInterval(1), kind: .still),
+            MotionSample(start: at(1, 8), kind: .active)
+        ]
+        let runs = RestRuns.detect(samples, until: at(1, 9))
+
+        XCTAssertEqual(runs.count, 2)
+        XCTAssertEqual(runs.first?.end, at(1, 5, 40))
+        XCTAssertEqual(runs.first?.awakeTime, 0)
+    }
+
+    func testAnEarlyBedtimeIsStillANight() {
+        let rest = MotionRest(start: at(0, 19), end: at(1, 6), closed: true)
+        XCTAssertEqual(SessionRules.session(from: rest)?.kind, .night)
+    }
+
+    func testARestEndingExactlyAtNineIsANap() {
+        let rest = MotionRest(start: at(0, 19, 40), end: at(0, 21), closed: true)
+        XCTAssertEqual(SessionRules.session(from: rest)?.kind, .nap)
+    }
+
+    func testAGapAcrossMidnightIsStillANight() {
+        XCTAssertEqual(SessionRules.gap(from: at(0, 22, 30), to: at(1, 6, 30))?.kind, .night)
+        XCTAssertTrue(SessionRules.nightInProgress(from: at(0, 23, 30), to: at(1, 2, 30)))
+    }
+
+    func testAnEveningRestAfterNineIsNotANap() {
+        let rest = MotionRest(start: at(0, 21, 15), end: at(0, 22, 30), closed: true)
+        XCTAssertNil(SessionRules.session(from: rest))
+    }
+
+    func testAnAppOpenInTheSmallHoursKeepsTheNightOnset() {
+        XCTAssertTrue(SessionRules.nightInProgress(from: at(0, 23), to: at(1, 3)))
+        XCTAssertFalse(SessionRules.nightInProgress(from: at(0, 23), to: at(1, 7)))
+        XCTAssertFalse(SessionRules.nightInProgress(from: at(0, 14), to: at(0, 15)))
+        XCTAssertFalse(SessionRules.nightInProgress(from: at(0, 23), to: at(0, 23, 40)))
+    }
+
+    // MARK: - Phone use inside a sleep
+
+    func testTwoPhoneSightingsBecomeOneAwakeStretch() {
+        let marks = [AwakeMark(at: at(1, 2)), AwakeMark(at: at(1, 2, 4))]
+        let stages = PhoneUse.awake(marks, from: at(0, 22), to: at(1, 7))
+
+        XCTAssertEqual(stages.count, 1)
+        XCTAssertEqual(stages.first?.start, at(1, 1, 55))
+        XCTAssertEqual(stages.first?.end, at(1, 2, 9))
+    }
+
+    func testAPhoneSightingBecomesAwakeTimeInADetectedNight() {
+        let night = SleepSession(bedtime: at(0, 22), wake: at(1, 6), source: .pickup)
+        let result = PhoneUse.applying([AwakeMark(at: at(1, 2))], to: night)
+
+        XCTAssertEqual(result.asleep, night.window - 10 * 60, accuracy: 1)
+        XCTAssertEqual(result.stages.count, 1)
+    }
+
+    func testPhoneUseIsNotAppliedToAHealthSession() {
+        let health = SleepSession(bedtime: at(0, 22), wake: at(1, 6), source: .health)
+        let result = PhoneUse.applying([AwakeMark(at: at(1, 2))], to: health)
+
+        XCTAssertEqual(result.asleep, health.asleep, accuracy: 1)
+        XCTAssertTrue(result.stages.isEmpty)
+    }
+
+    func testAwakeTimeIsNotCountedTwice() {
+        let window = at(1, 6).timeIntervalSince(at(0, 22))
+        let night = SleepSession(
+            bedtime: at(0, 22),
+            wake: at(1, 6),
+            asleep: window - 20 * 60,
+            source: .pickup,
+            stages: [Stage(kind: .awake, start: at(1, 2), end: at(1, 2, 20))]
+        )
+        let result = PhoneUse.applying([AwakeMark(at: at(1, 2, 10))], to: night)
+
+        XCTAssertEqual(result.stages.count, 1)
+        XCTAssertEqual(result.asleep, window - 20 * 60, accuracy: 1)
+    }
+
+    func testWakingsAreClampedToTheSession() {
+        let night = SleepSession(bedtime: at(0, 22), wake: at(1, 6), source: .pickup)
+        let result = PhoneUse.applying(
+            [AwakeMark(at: at(0, 21)), AwakeMark(at: at(1, 7)), AwakeMark(at: at(1, 2))],
+            to: night
+        )
+
+        XCTAssertEqual(result.stages.count, 1)
+        let awake = result.stages.reduce(0) { $0 + $1.duration }
+        XCTAssertLessThanOrEqual(awake, result.window)
+        XCTAssertEqual(result.asleep, result.window - awake, accuracy: 1)
+    }
+
+    func testASightingOutsideTheWindowLeavesTheWholeWindowAsleep() {
+        let night = SleepSession(bedtime: at(0, 22), wake: at(1, 6), source: .pickup)
+        let result = PhoneUse.applying([AwakeMark(at: at(1, 9))], to: night)
+
+        XCTAssertTrue(result.stages.isEmpty)
+        XCTAssertEqual(result.asleep, night.window, accuracy: 1)
+    }
+
+    func testAHalfHourBeforeTheUsualWakeCountsAsGettingUp() {
+        let nights = (0..<5).map { offset in
+            SleepSession(bedtime: at(-offset - 1, 22), wake: at(-offset, 7, 30), source: .pickup)
+        }
+
+        XCTAssertTrue(WakeWindow.isMorning(at(0, 7), sessions: nights))
+        XCTAssertFalse(WakeWindow.isMorning(at(0, 3), sessions: nights))
+    }
+
     // MARK: - Insights
 
     func testBedtimeDriftIsReported() {

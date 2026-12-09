@@ -236,4 +236,32 @@ final class StoreChecks: XCTestCase {
         XCTAssertEqual(only.window, only.sessions.reduce(TimeInterval(0)) { $0 + $1.window }, accuracy: 1)
         XCTAssertEqual(only.hours, only.asleep / 3600, accuracy: 0.001)
     }
+
+    /// Many detections can be cleared in one action. Nothing typed in by hand
+    /// and nothing imported from Health goes with them, and one undo returns
+    /// every removed session.
+    @MainActor
+    func testDetectedSessionsCanBeClearedInOneAction() {
+        let store = open()
+        let night = SleepSession(bedtime: at(-2, 22), wake: at(-1, 5), source: .pickup)
+        let napOne = SleepSession(bedtime: at(-1, 13), wake: at(-1, 14), source: .pickup)
+        let napTwo = SleepSession(bedtime: at(-1, 17), wake: at(-1, 18), source: .pickup)
+        let typed = SleepSession(bedtime: at(-3, 23), wake: at(-2, 6), source: .manual)
+        let health = SleepSession(bedtime: at(-4, 22), wake: at(-3, 6), source: .health)
+        for session in [night, napOne, napTwo, typed, health] { store.restore(session) }
+
+        XCTAssertEqual(store.detected().count, 3)
+        XCTAssertEqual(store.detected(kind: .nap).count, 2)
+        XCTAssertEqual(store.deleteDetected(kind: .nap), 2)
+
+        XCTAssertNotNil(store.session(night.id))
+        XCTAssertNotNil(store.session(typed.id))
+        XCTAssertNotNil(store.session(health.id))
+        XCTAssertNil(store.session(napOne.id))
+        XCTAssertNil(store.session(napTwo.id))
+
+        store.undoLastChange()
+        XCTAssertEqual(store.detected(kind: .nap).count, 2)
+        XCTAssertEqual(open().sessions.count, 5)
+    }
 }
