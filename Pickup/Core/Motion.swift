@@ -1,13 +1,6 @@
 import CoreMotion
 import Foundation
 
-enum MotionState: String, Sendable {
-    case unknown
-    case granted
-    case denied
-    case unavailable
-}
-
 /// Phone-at-rest detection from the device's own motion history.
 ///
 /// iOS keeps seven days of activity, so every launch can backfill sessions the
@@ -71,3 +64,7 @@ final class MotionClient {
 enum MotionError: Error {
     case unavailable
 }
+
+/// The store talks to motion through `MotionSource`, so a check can supply a
+/// day of rests without a device.
+extension MotionClient: MotionSource {}

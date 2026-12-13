@@ -130,7 +130,7 @@ struct SettingsView: View {
             divider
             toggleRow(
                 symbol: "sun.horizon.fill",
-                title: "Naps",
+                title: "Offer naps",
                 isOn: Binding(
                     get: { store.prefs.napDetection },
                     set: { value in Task { await store.setNapDetection(value) } }

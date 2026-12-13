@@ -150,7 +150,7 @@ struct Preferences: Codable, Equatable, Sendable {
     var haptics: Bool = true
     var motionRead: Bool = true
 
-    /// Naps found in motion history are recorded like any other session.
+    /// Whether a daytime rest motion finds is offered as a nap, once a day.
     var napDetection: Bool = true
 }
 
@@ -171,6 +171,26 @@ extension Preferences {
     }
 }
 
+/// A daytime rest the app offers as a nap. Stillness is weak evidence — a desk,
+/// a sofa and a nap look the same — so this is a question, not a record. It is
+/// not counted, saved or written to Health until it is accepted, and a day is
+/// only asked about once.
+struct NapOffer: Codable, Equatable, Sendable {
+    var bedtime: Date
+    var wake: Date
+    /// True once the offer was accepted or refused. The day keeps this marker
+    /// so the next import cannot ask about a second still stretch of it.
+    var settled: Bool
+
+    var day: Date { Calendar.current.startOfDay(for: wake) }
+
+    var window: TimeInterval { max(0, wake.timeIntervalSince(bedtime)) }
+
+    var session: SleepSession {
+        SleepSession(bedtime: bedtime, wake: wake, source: .pickup, kind: .nap)
+    }
+}
+
 struct Tracking: Codable, Equatable, Sendable {
     var bedtime: Date?
     var lastActive: Date?
@@ -178,12 +198,21 @@ struct Tracking: Codable, Equatable, Sendable {
     /// Times the phone was in use while a sleep was running, so a waking inside
     /// a night is recorded instead of being lost.
     var awake: [AwakeMark] = []
+    /// The daytime rest motion would call a nap, while it waits for an answer.
+    var napOffer: NapOffer?
 
-    init(bedtime: Date? = nil, lastActive: Date? = nil, wakeProbe: Date? = nil, awake: [AwakeMark] = []) {
+    init(
+        bedtime: Date? = nil,
+        lastActive: Date? = nil,
+        wakeProbe: Date? = nil,
+        awake: [AwakeMark] = [],
+        napOffer: NapOffer? = nil
+    ) {
         self.bedtime = bedtime
         self.lastActive = lastActive
         self.wakeProbe = wakeProbe
         self.awake = awake
+        self.napOffer = napOffer
     }
 }
 
@@ -191,7 +220,7 @@ struct Tracking: Codable, Equatable, Sendable {
 /// still restores the sleep that was running when the app closed.
 extension Tracking {
     private enum Key: String, CodingKey {
-        case bedtime, lastActive, wakeProbe, awake
+        case bedtime, lastActive, wakeProbe, awake, napOffer
     }
 
     init(from decoder: Decoder) throws {
@@ -200,6 +229,7 @@ extension Tracking {
         lastActive = try? container.decodeIfPresent(Date.self, forKey: .lastActive)
         wakeProbe = try? container.decodeIfPresent(Date.self, forKey: .wakeProbe)
         awake = (try? container.decodeIfPresent([AwakeMark].self, forKey: .awake)) ?? []
+        napOffer = (try? container.decodeIfPresent(NapOffer.self, forKey: .napOffer)) ?? nil
     }
 }
 

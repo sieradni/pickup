@@ -63,7 +63,7 @@ final class Store: ObservableObject {
 #if HEALTHKIT
     private let client = HealthClient()
 #endif
-    private let motions = MotionClient()
+    private let motions: any MotionSource
     private let folder: URL
     /// Where the background probe is booked. Injected so a check can run a
     /// store without the background scheduler.
@@ -83,9 +83,14 @@ final class Store: ObservableObject {
     /// A store over one folder. Opening the same folder again is a relaunch:
     /// the sessions, the preferences and the session still running all come
     /// back from disk.
-    init(folder: URL, schedule: @escaping (Date) -> Void = { PickupTask.schedule(at: $0) }) {
+    init(
+        folder: URL,
+        schedule: @escaping (Date) -> Void = { PickupTask.schedule(at: $0) },
+        motion: any MotionSource = MotionClient()
+    ) {
         self.folder = folder
         self.schedule = schedule
+        self.motions = motion
     }
 
     // MARK: - Reading
@@ -138,6 +143,44 @@ final class Store: ObservableObject {
             latest.wake <= now.addingTimeInterval(60)
         else { return nil }
         return latest
+    }
+
+    /// A daytime rest motion found and would call a nap. It is a question, not
+    /// a record: nothing is counted, saved or sent to Health until it is
+    /// accepted, and a day is only asked about once.
+    var napOffer: SleepSession? {
+        guard prefs.napDetection else { return nil }
+        guard let offer = tracking.napOffer, !offer.settled else { return nil }
+        guard offer.wake <= now.addingTimeInterval(60) else { return nil }
+        guard offer.wake > now.addingTimeInterval(-30 * 3600) else { return nil }
+        // Typing the nap in answers the question too.
+        guard SessionRules.covering(offer.session, in: sessions).isEmpty else { return nil }
+        return offer.session
+    }
+
+    /// Adds the offered rest as a nap. The day counts as answered either way,
+    /// so a desk day is asked about once, not once per still stretch.
+    @discardableResult
+    func acceptNapOffer() -> SaveOutcome? {
+        load()
+        guard let offer = tracking.napOffer, !offer.settled else { return nil }
+        settleNapOffer()
+        return save(NightDraft(night: offer.session))
+    }
+
+    /// Says no to the offered rest. Its window is remembered, so neither motion
+    /// nor Health offers it back, and the day is not asked about again.
+    func dismissNapOffer() {
+        load()
+        guard let offer = tracking.napOffer, !offer.settled else { return }
+        remember(offer.session)
+        settleNapOffer()
+    }
+
+    private func settleNapOffer() {
+        guard tracking.napOffer != nil else { return }
+        tracking.napOffer?.settled = true
+        saveTracking()
     }
 
     /// The windows the app would propose for a day, best first. Nothing is
@@ -203,6 +246,7 @@ final class Store: ObservableObject {
         load()
         now = Date()
         syncSensorState()
+        expireNapOffer()
 #if HEALTHKIT
         if prefs.healthRead {
             await importHealth()
@@ -598,7 +642,14 @@ final class Store: ObservableObject {
     func setNapDetection(_ enabled: Bool) async {
         prefs.napDetection = enabled
         write(prefs, "prefs.json")
-        guard enabled else { return }
+        guard enabled else {
+            // A switch that is off must take its question with it.
+            if tracking.napOffer != nil {
+                tracking.napOffer = nil
+                saveTracking()
+            }
+            return
+        }
         lastMotion = nil
         await importMotion()
     }
@@ -777,6 +828,9 @@ final class Store: ObservableObject {
     /// Backfills the last seven days of phone-at-rest windows, which is all the
     /// history iOS keeps. Silent: nothing detected here is written to Health.
     private func importMotion() async {
+        // With motion reading off the phone records nothing itself, so no
+        // import and no nap question can come from it.
+        guard prefs.motionRead else { return }
         guard !importingMotion else { return }
         if let lastMotion, Date().timeIntervalSince(lastMotion) < 600 { return }
         guard motion != .denied, motion != .unavailable else { return }
@@ -793,11 +847,19 @@ final class Store: ObservableObject {
         lastMotion = Date()
 
         let since = Date().addingTimeInterval(-7 * 24 * 3600)
-        guard let rests = try? await motions.rests(from: since) else { return }
+        guard let rests = try? await motions.rests(from: since, to: Date()) else { return }
 
         var changed = false
+        var naps: [SleepSession] = []
         for rest in rests {
             guard !overlapsLive(rest), let session = motionSession(rest), !isIgnored(session) else {
+                continue
+            }
+            // A still phone by day is a guess, not a record. It waits for an
+            // answer instead of filling the log, so a day of short checks asks
+            // one question at most.
+            if session.kind == .nap {
+                naps.append(session)
                 continue
             }
             if let existing = SessionRules.matching(session, in: sessions),
@@ -811,6 +873,47 @@ final class Store: ObservableObject {
             changed = true
         }
         if changed { saveSessions() }
+        offerNap(from: naps, now: Date())
+    }
+
+    /// Offers the longest daytime rest of the last day or so as a nap, at most
+    /// once per day. The offer is not a session: nothing reaches the log,
+    /// totals, trends or Health until it is accepted.
+    private func offerNap(from naps: [SleepSession], now: Date) {
+        guard prefs.napDetection else { return }
+        let recent = naps.filter {
+            $0.wake <= now.addingTimeInterval(60)
+                && $0.wake > now.addingTimeInterval(-30 * 3600)
+                // A nap already on the log, typed in or imported from Health,
+                // has answered the question for that window.
+                && SessionRules.covering($0, in: sessions).isEmpty
+        }
+        // The newest day is the one worth asking about: a long nap yesterday
+        // must not hide a short one today.
+        guard let newestDay = recent.map(\.day).max() else { return }
+        let sameDay = recent.filter { $0.day == newestDay }
+        guard var best = sameDay.first else { return }
+        for nap in sameDay.dropFirst() where nap.window > best.window
+            || (nap.window == best.window && nap.wake < best.wake) {
+            best = nap
+        }
+
+        // A day already asked about keeps its answer: accepting, refusing or
+        // ignoring the question must not bring a second one for the same day.
+        if let current = tracking.napOffer, current.day >= best.day { return }
+
+        tracking.napOffer = NapOffer(bedtime: best.bedtime, wake: best.wake, settled: false)
+        saveTracking()
+    }
+
+    /// An offer for a day that is long over is not worth a question any more.
+    private func expireNapOffer() {
+        guard let offer = tracking.napOffer else { return }
+        // The offer is not kept once its day has passed, or once the question
+        // is switched off, whichever comes first.
+        guard !prefs.napDetection || offer.wake < now.addingTimeInterval(-30 * 3600) else { return }
+        tracking.napOffer = nil
+        saveTracking()
     }
 
     private func overlapsLive(_ rest: MotionRest) -> Bool {

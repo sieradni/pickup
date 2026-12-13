@@ -28,6 +28,7 @@ struct NowView: View {
                         StorageNotice(text: issue.message)
                     }
                     addedForYou
+                    napOfferCard
                     ringBlock
                     times
                     actionRow
@@ -191,6 +192,46 @@ struct NowView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: - A rest the app will not call a nap on its own
+
+    /// A still phone by day is not proof of sleep. The rest is offered once,
+    /// with the two answers that settle it, and nothing is counted until then.
+    @ViewBuilder
+    private var napOfferCard: some View {
+        if let offer = store.napOffer {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: SessionKind.nap.symbol)
+                        .font(.pickupMicro)
+                        .foregroundStyle(Ink.accent)
+                    Text("Possible nap")
+                        .font(.pickupLabel)
+                        .foregroundStyle(Ink.text)
+                    Spacer(minLength: 0)
+                }
+                Text("\(Fmt.span(offer.bedtime, offer.wake)) · \(Fmt.duration(offer.asleep))")
+                    .font(.pickupFootnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.dim)
+                Text("The phone was still. Add it if you slept, or say no and that day is not asked about again.")
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.faded)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    bannerButton("Add nap", symbol: "plus", primary: true) {
+                        addNap(offer)
+                    }
+                    bannerButton("No thanks", symbol: "xmark", primary: false) {
+                        store.dismissNapOffer()
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .card()
+        }
     }
 
     // MARK: - The day so far
@@ -548,6 +589,17 @@ struct NowView: View {
     }
 
     // MARK: - Actions
+
+    /// One tap on the offered rest. A rest that no longer fits — it overlaps a
+    /// night, say — opens the editor on that day instead of doing nothing.
+    private func addNap(_ offer: SleepSession) {
+        switch store.acceptNapOffer() {
+        case .saved?:
+            Feedback.success(store.prefs.haptics)
+        default:
+            adding = NewSession(day: offer.day, kind: .nap)
+        }
+    }
 
     /// One tap on the suggested window. If the guess has gone stale by the time
     /// it is tapped, the editor opens on it instead of the tap doing nothing.

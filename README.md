@@ -35,7 +35,7 @@ one stops launching after 7 days unless SideStore refreshes it.
 | Motion history: the phone stops moving | bedtime, including nights you never opened the app for |
 | Motion history: the phone starts moving again | wake time |
 | Motion history: short movement inside a night | awake time inside the session, so a trip out of bed does not cut the night in two |
-| A rest under three hours, by day | a nap, when it lasts at least 45 minutes |
+| A rest under three hours, by day | a possible nap, offered once, when it lasts at least 45 minutes |
 | Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period inside the session, after the first half hour |
 | Marked bedtime, or the last time the phone was used | bedtime when motion is unavailable |
 | A background probe aimed at your usual wake time, else the next app open | wake time when motion is unavailable |
@@ -47,7 +47,8 @@ least three hours; a shorter daytime rest is a nap. A session you marked is
 never overruled by an inferred one, and sessions are told apart by their
 windows rather than by the day, so a nap can sit beside the night it followed.
 Motion history is read each launch, since iOS keeps seven days of it, and any
-rest of twenty minutes or more is classified. Anything the app gets wrong is
+rest of twenty minutes or more is classified; a daytime rest is offered only
+from forty-five minutes. Anything the app gets wrong is
 two taps from correct, and a session can be typed in by hand from Log: the +
 button, the add row under a day, or any day shown as having no sleep. Deleting
 asks first and can be undone from any screen, and a removed window is
@@ -70,11 +71,20 @@ background app what other apps do, so this is a lower bound on awake time, not
 a full record of it. A bedtime from 19:00 counts as a night, and a daytime rest
 that ends after 21:00 is the evening, not a nap.
 
+Motion writes nights; it asks about naps. A still phone by day is not proof of
+sleep — a desk, a sofa and a nap look the same — so the day's longest rest of
+forty-five minutes or more becomes one question on Now: add it, or say no and
+that day is not asked about again. Nothing is stored, counted, sent to Health
+or shown in the Log until it is added, so a day of short checks cannot fill the
+log with naps. Naps you add yourself, and naps from Apple Health, are stored as
+before, and a day can still hold as many naps as you enter. A short rest that
+starts before midnight and ends after it is a nap on the day it ended, so a
+late doze is not lost to the calendar.
+
 Two shapes still fall outside these rules. A sleep that starts between 06:00
 and 19:00 — a night shift, for example — is not recorded as a night unless you
-enter it. And a phone that sits still on a table during the day can look like a
-nap; the 45-minute floor and the 21:00 cut-off reduce that, but they cannot
-remove it.
+enter it. And a phone that sits still on a table during the day can be offered
+as a nap; one question a day keeps that cheap, and a no keeps it out.
 
 Every session the app detected can be cleared in bulk: Log says how many there
 are, and Clean up removes all of them or only the naps, after one question.
@@ -130,7 +140,7 @@ patch. The pipeline commits its bump back to `main` with `[skip ci]`.
 ```
 Pickup/Core   models, persistence, motion and pickup detection, Health, statistics
 Pickup/UI     screens and the timeline renderer
-PickupChecks  executed checks for the store, detection, colour and provenance rules
+PickupChecks  executed checks for the store, detection, colour, provenance and user-scenario rules
 Support       Info.plists and entitlements for each configuration
 scripts       release manifest sync, design guard
 ```

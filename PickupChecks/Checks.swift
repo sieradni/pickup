@@ -257,10 +257,13 @@ final class DetectionChecks: XCTestCase {
         ]
         let runs = RestRuns.detect(samples, until: at(1, 9))
 
-        // The stretch before the long waking ends too early to be a night, so
-        // only the sleep after it is kept, and the two are not one rest.
+        // The long waking ends the night at 03:00. The hours before it are a
+        // night of their own and the stillness after it is another, so the two
+        // are never joined into one rest.
         XCTAssertEqual(runs.count, 2)
         XCTAssertEqual(runs.map(\.end), [at(1, 3), at(1, 8)])
+        XCTAssertEqual(runs.first.flatMap { SessionRules.session(from: $0) }?.kind, .night)
+        XCTAssertEqual(runs.last.flatMap { SessionRules.session(from: $0) }?.kind, .night)
     }
 
     func testGettingUpAndLeavingThePhoneEndsTheNight() {

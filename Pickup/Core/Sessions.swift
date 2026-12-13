@@ -42,7 +42,7 @@ enum SessionRules {
 
     /// A still phone is weaker evidence by day than at night: a desk, a
     /// cinema and a nap look the same. Rests shorter than this are left out of
-    /// motion detection; the Naps setting turns the rest off.
+    /// motion detection; the Offer naps setting turns the question off.
     static let motionNapFloor: TimeInterval = 45 * 60
 
     static func overlap(_ a: SleepSession, _ b: SleepSession) -> TimeInterval {
@@ -74,10 +74,14 @@ enum SessionRules {
     static let napEndHour = 21
 
     /// A night is the phone down in the evening and up in the morning, long
-    /// enough that the day was spent asleep.
+    /// enough that the day was spent asleep. `earliestWakeHour` is 04:00 for a
+    /// gap between two app opens, where a phone used at 03:00 is a waking
+    /// inside the night; motion passes an earlier hour, since a rest that the
+    /// phone saw end in movement is a real wake, not a check of the time.
     static func night(
         _ start: Date,
         _ end: Date,
+        earliestWakeHour: Int = 4,
         calendar: Calendar = .current
     ) -> SleepSession? {
         let window = end.timeIntervalSince(start)
@@ -85,7 +89,7 @@ enum SessionRules {
         let started = calendar.component(.hour, from: start)
         let ended = calendar.component(.hour, from: end)
         guard started >= nightStartHour || started <= 5 else { return nil }
-        guard ended >= 4, ended <= 15 else { return nil }
+        guard ended >= earliestWakeHour, ended <= 15 else { return nil }
         return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .night)
     }
 
@@ -97,8 +101,13 @@ enum SessionRules {
     ) -> SleepSession? {
         let window = end.timeIntervalSince(start)
         guard window >= SessionKind.napFloor, window < SessionKind.napCeiling else { return nil }
-        guard calendar.isDate(start, inSameDayAs: end) else { return nil }
         let started = calendar.component(.hour, from: start)
+        // A nap usually starts and ends on one day. A doze that starts late in
+        // the evening and ends after midnight is a nap on the day it ended: it
+        // is far too short to be the night. Anything longer is left to the
+        // night rules, which read the window rather than the calendar day.
+        let sameDay = calendar.isDate(start, inSameDayAs: end)
+        guard sameDay || started >= napEndHour else { return nil }
         // The cut-off is minute-precise: a rest that ends at 21:00 is a nap,
         // one that ends at 21:01 is not.
         guard started >= 6, atOrBefore(napEndHour, end, calendar: calendar) else { return nil }
@@ -137,7 +146,10 @@ enum SessionRules {
         calendar: Calendar = .current
     ) -> SleepSession? {
         let found: SleepSession?
-        if let overnight = night(rest.start, rest.end, calendar: calendar) {
+        // An early riser who got up at 03:30 is a night, because the phone saw
+        // the movement that ended it. An app open at that hour is not: the
+        // small-hours path keeps the night running instead of cutting it there.
+        if let overnight = night(rest.start, rest.end, earliestWakeHour: 3, calendar: calendar) {
             found = overnight
         } else if let candidate = nap(rest.start, rest.end, calendar: calendar),
                   candidate.window >= motionNapFloor {
