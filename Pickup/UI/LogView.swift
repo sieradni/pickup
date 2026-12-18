@@ -234,7 +234,7 @@ struct LogView: View {
                 HStack(spacing: 6) {
                     Image(systemName: session.kind.symbol)
                         .font(.pickupMicro)
-                        .foregroundStyle(session.kind == .nap ? Color(hex: 0xFFC46B) : Ink.dim)
+                        .foregroundStyle(session.kind == .nap ? SleepTint.nap : Ink.dim)
                     Text(Fmt.span(session.bedtime, session.wake))
                         .font(.pickupFootnote)
                         .monospacedDigit()
@@ -252,11 +252,13 @@ struct LogView: View {
                     bar(session)
                 }
 
-                Text(Fmt.compact(session.asleep))
+                Text(Fmt.duration(session.asleep))
                     .font(.pickupFootnote)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
-                    .frame(minWidth: 46, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(minWidth: 52, alignment: .trailing)
 
                 if !typeSize.isAccessibilitySize {
                     HStack(spacing: 6) {
@@ -275,6 +277,25 @@ struct LogView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(rowLabel(session))
+    }
+
+    /// The row as one sentence for a screen reader, so kind, source, awake
+    /// time and notes are not lost behind icons.
+    private func rowLabel(_ session: SleepSession) -> String {
+        var parts = [
+            session.kind == .nap ? "Nap" : "Night",
+            Fmt.span(session.bedtime, session.wake),
+            "\(Fmt.duration(session.asleep)) asleep"
+        ]
+        if session.awake >= 10 * 60 { parts.append("\(Fmt.duration(session.awake)) awake") }
+        switch session.source {
+        case .pickup: parts.append("detected by the app")
+        case .health: parts.append("from Apple Health")
+        case .manual: parts.append("typed in by you")
+        }
+        if !session.note.isEmpty { parts.append("has a note") }
+        return parts.joined(separator: ", ")
     }
 
     private func gapRow(_ day: Date) -> some View {
@@ -323,7 +344,7 @@ struct LogView: View {
                 Spacer(minLength: 0)
 
                 if multiple {
-                    Text("\(Fmt.compact(total)) total")
+                    Text("\(Fmt.duration(total)) total")
                         .font(.pickupMicro)
                         .monospacedDigit()
                         .foregroundStyle(Ink.faded)

@@ -91,6 +91,18 @@ struct NightStrip: View {
                     .offset(y: -CGFloat(goal) * unit)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+    }
+
+    private var accessibilitySummary: String {
+        let labels = days.suffix(14).map { day -> String in
+            let date = day.day.formatted(.dateTime.weekday(.abbreviated))
+            let hours = Fmt.duration(day.asleep)
+            let naps = day.naps.count
+            return day.naps.isEmpty ? "\(date) \(hours)" : "\(date) \(hours) with \(naps) nap\(naps == 1 ? "" : "s")"
+        }
+        return labels.isEmpty ? "No sleep in the last 14 days" : "Last 14 days: " + labels.joined(separator: ", ")
     }
 }
 
@@ -129,6 +141,19 @@ struct NightsTimeline: View {
             )
         }
         .frame(height: 208)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sleep timeline, last \(span) days")
+        .accessibilityValue(accessibilitySummary)
+    }
+
+    private var accessibilitySummary: String {
+        let nights = sessions.filter { $0.kind == .night }.count
+        let naps = sessions.filter { $0.kind == .nap }.count
+        return "\(count(nights, "night")) and \(count(naps, "nap")). Goal \(Fmt.goal(goal))."
+    }
+
+    private func count(_ value: Int, _ noun: String) -> String {
+        "\(value) \(noun)\(value == 1 ? "" : "s")"
     }
 
     private func entries(on day: Date) -> [SleepSession] {
@@ -210,10 +235,10 @@ struct NightsTimeline: View {
     }
 
     private func tint(_ session: SleepSession) -> Color {
-        if session.kind == .nap { return Color(hex: 0xFFC46B) }
-        if session.hours < goal - 1.5 { return Color(hex: 0xFF8A6B) }
-        if session.hours < goal - 0.5 { return Color(hex: 0x9A7BFF) }
-        return Color(hex: 0x6E7BFF)
+        if session.kind == .nap { return SleepTint.nap }
+        if session.hours < goal - 1.5 { return SleepTint.short }
+        if session.hours < goal - 0.5 { return SleepTint.slight }
+        return SleepTint.full
     }
 }
 
@@ -248,6 +273,107 @@ struct Tile: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(Ink.line, lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value)")
+    }
+}
+
+/// One stage's part of the sleep it was measured in, ready to draw.
+struct StageShare: Identifiable {
+    let kind: StageKind
+    let share: Double
+
+    var id: String { kind.rawValue }
+}
+
+/// Turns stage samples into shares of the measured time, awake included, so
+/// the share beside a bar adds up to the bar itself. A session that only
+/// carries the awake stretches the phone saw has no sleep to break down.
+enum StageSplit {
+    static func shares(_ stages: [Stage]) -> [StageShare] {
+        let kept = stages.filter { $0.duration >= 60 }
+        guard kept.contains(where: { $0.kind != .awake }) else { return [] }
+        let total = kept.reduce(0) { $0 + $1.duration }
+        guard total > 0 else { return [] }
+        let order: [StageKind] = [.deep, .core, .rem, .unspecified, .awake]
+        return order.compactMap { kind -> StageShare? in
+            let sum = kept.filter { $0.kind == kind }.reduce(0) { $0 + $1.duration }
+            guard sum > 0 else { return nil }
+            return StageShare(kind: kind, share: sum / total)
+        }
+    }
+
+    /// The split over several sessions, counting only those with real sleep
+    /// stages so a phone-detected awake mark cannot skew the mix.
+    static func shares(nights: [SleepSession]) -> [StageShare] {
+        let measured = nights.filter { night in
+            night.stages.contains { $0.duration >= 60 && $0.kind != .awake }
+        }
+        return shares(measured.flatMap { $0.stages })
+    }
+
+    static func name(_ kind: StageKind) -> String {
+        switch kind {
+        case .deep: return "Deep"
+        case .core: return "Core"
+        case .rem: return "REM"
+        case .awake: return "Awake"
+        case .unspecified: return "Sleep"
+        }
+    }
+
+    static func percent(_ share: Double) -> String {
+        "\(Int((share * 100).rounded()))%"
+    }
+}
+
+/// A stacked bar of the stages, coloured the same way as the editor's bar.
+struct StageSplitBar: View {
+    var shares: [StageShare]
+    var height: CGFloat = 10
+
+    var body: some View {
+        GeometryReader { geo in
+            let gap = CGFloat(max(0, shares.count - 1)) * 1.5
+            let room = max(1, geo.size.width - gap)
+            HStack(spacing: 1.5) {
+                ForEach(shares) { share in
+                    Rectangle()
+                        .fill(StageInk.color(share.kind))
+                        .frame(width: max(1.5, room * CGFloat(share.share)))
+                }
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(shares.map { "\(StageSplit.name($0.kind)) \(StageSplit.percent($0.share))" }.joined(separator: ", "))
+    }
+}
+
+/// The colour key beside a stage bar, so a colour is never the only label.
+struct StageLegend: View {
+    var shares: [StageShare]
+
+    private let columns = [GridItem(.adaptive(minimum: 72), spacing: 8, alignment: .leading)]
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+            ForEach(shares) { share in
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(StageInk.color(share.kind))
+                        .frame(width: 8, height: 8)
+                    Text(StageSplit.name(share.kind))
+                        .font(.pickupMicro)
+                        .foregroundStyle(Ink.dim)
+                    Text(StageSplit.percent(share.share))
+                        .font(.pickupMicro)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.faded)
+                }
+            }
+        }
     }
 }
 

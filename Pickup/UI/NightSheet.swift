@@ -197,6 +197,9 @@ struct NightSheet: View {
                 }
             }
             stageBar
+            if !stageShares.isEmpty {
+                StageLegend(shares: stageShares)
+            }
             HStack(spacing: 0) {
                 metric(Fmt.duration(draft.window), caption: "in bed")
                 rule
@@ -208,6 +211,10 @@ struct NightSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .card()
+    }
+
+    private var stageShares: [StageShare] {
+        StageSplit.shares(draft.stages)
     }
 
     @ViewBuilder
@@ -227,17 +234,25 @@ struct NightSheet: View {
                 }
             } else {
                 let total = max(1, segments.reduce(0) { $0 + $1.duration })
+                let gap = CGFloat(max(0, segments.count - 1)) * 1.5
+                let room = max(1, geo.size.width - gap)
                 HStack(spacing: 1.5) {
                     ForEach(segments.indices, id: \.self) { index in
                         Rectangle()
                             .fill(StageInk.color(segments[index].kind))
-                            .frame(width: max(1.5, geo.size.width * CGFloat(segments[index].duration / total)))
+                            .frame(width: max(1.5, room * CGFloat(segments[index].duration / total)))
                     }
                 }
                 .clipShape(Capsule())
             }
         }
         .frame(height: 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            stageShares.isEmpty
+                ? "Efficiency \(efficiency)"
+                : stageShares.map { "\(StageSplit.name($0.kind)) \(StageSplit.percent($0.share))" }.joined(separator: ", ")
+        )
     }
 
     private func metric(_ value: String, caption: String) -> some View {

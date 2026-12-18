@@ -260,6 +260,18 @@ struct NowView: View {
             .padding(.horizontal, 28)
         }
         .padding(.top, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ringSummary)
+    }
+
+    private var ringSummary: String {
+        if store.sleeping {
+            return "Sleeping. \(Fmt.duration(todayAsleep)) recorded today"
+        }
+        if todayAsleep > 0 {
+            return "Slept \(Fmt.duration(todayAsleep)) of your \(Fmt.goal(store.prefs.goalHours)) goal today"
+        }
+        return "No sleep yet today. Goal \(Fmt.goal(store.prefs.goalHours))"
     }
 
     private var ringDiameter: CGFloat { min(ringBase, 360) }
@@ -443,6 +455,11 @@ struct NowView: View {
                         .foregroundStyle(Ink.faded)
                 }
                 Spacer(minLength: 6)
+                if !session.note.isEmpty {
+                    Image(systemName: "note.text")
+                        .font(.pickupMicro)
+                        .foregroundStyle(Ink.faded)
+                }
                 Text(Fmt.duration(session.asleep))
                     .font(.pickupFootnote)
                     .monospacedDigit()
@@ -455,7 +472,26 @@ struct NowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(rowLabel(session))
         .accessibilityHint("Adjust these times")
+    }
+
+    /// The whole row read as one sentence, so a screen reader says more than
+    /// the two clock times and the duration.
+    private func rowLabel(_ session: SleepSession) -> String {
+        var parts = [
+            session.kind == .nap ? "Nap" : "Night",
+            Fmt.span(session.bedtime, session.wake),
+            "\(Fmt.duration(session.asleep)) asleep"
+        ]
+        if session.awake >= 10 * 60 { parts.append("\(Fmt.duration(session.awake)) awake") }
+        switch session.source {
+        case .pickup: parts.append("detected by the app")
+        case .health: parts.append("from Apple Health")
+        case .manual: parts.append("typed in by you")
+        }
+        if !session.note.isEmpty { parts.append("has a note") }
+        return parts.joined(separator: ", ")
     }
 
     private func liveRow(_ bedtime: Date) -> some View {
@@ -542,6 +578,10 @@ struct NowView: View {
             }
             NightStrip(days: recent, goal: store.prefs.goalHours)
                 .frame(height: 84)
+            Text("The line marks your \(Fmt.goal(store.prefs.goalHours)) goal. A dot marks a day with a nap.")
+                .font(.pickupMicro)
+                .foregroundStyle(Ink.faded)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .card()

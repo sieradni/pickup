@@ -51,6 +51,15 @@ enum StageInk {
     }
 }
 
+/// The colours a plotted session is drawn in, shared by the timeline and its
+/// key so a bar and its label can never drift apart.
+enum SleepTint {
+    static let full = Color(hex: 0x6E7BFF)
+    static let slight = Color(hex: 0x9A7BFF)
+    static let short = Color(hex: 0xFF8A6B)
+    static let nap = Color(hex: 0xFFC46B)
+}
+
 /// Every size is a text style, so nothing stays fixed when the reader asks for
 /// larger type. `ringSize` and `sheetSize` are scaled metrics, set by their views.
 extension Font {

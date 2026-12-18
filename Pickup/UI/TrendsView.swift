@@ -106,7 +106,7 @@ struct TrendsView: View {
                     .tracking(1.6)
                     .foregroundStyle(Ink.faded)
                 Spacer()
-                Text(current.isEmpty ? "—" : Fmt.compact(Stats.dailyAverage(current, days: range, now: store.now)))
+                Text(current.isEmpty ? "—" : "\(Fmt.duration(Stats.dailyAverage(current, days: range, now: store.now))) / day")
                     .font(.pickupCaption)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
@@ -119,9 +119,47 @@ struct TrendsView: View {
             ) { session in
                 editing = NightRef(id: session.id)
             }
+            timelineLegend
+            Text(timelineNote)
+                .font(.pickupMicro)
+                .foregroundStyle(Ink.faded)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .card()
+    }
+
+    /// What the bar colours mean, in a key that wraps with larger text.
+    private var timelineLegend: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 76), spacing: 10, alignment: .leading)],
+            alignment: .leading,
+            spacing: 6
+        ) {
+            legendDot(SleepTint.full, "Night")
+            legendDot(SleepTint.slight, "Slightly short")
+            legendDot(SleepTint.short, "Well short")
+            legendDot(SleepTint.nap, "Nap")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Night, slightly short, well short, nap")
+    }
+
+    private func legendDot(_ color: Color, _ label: String) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+            Text(label)
+                .font(.pickupMicro)
+                .foregroundStyle(Ink.dim)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+    }
+
+    private var timelineNote: String {
+        "Tap a bar to open that session. Colours compare each night with your \(Fmt.goal(store.prefs.goalHours)) goal."
     }
 
     private var tileColumns: [GridItem] {
@@ -138,13 +176,14 @@ struct TrendsView: View {
         LazyVGrid(columns: tileColumns, spacing: 10) {
             Tile(
                 symbol: "bed.double.fill",
-                value: Fmt.compact(Stats.dailyAverage(current, days: range, now: store.now)),
-                label: "a day"
+                value: Fmt.duration(Stats.dailyAverage(current, days: range, now: store.now)),
+                label: "average / day"
             )
             Tile(
                 symbol: "moon.zzz.fill",
                 value: Stats.averageDate(nights.map(\.bedtime)).map(Fmt.clock) ?? "—",
-                label: "bedtime"
+                label: "average bedtime",
+                tint: Ink.dim
             )
             Tile(
                 symbol: "waveform.path.ecg",
@@ -158,13 +197,13 @@ struct TrendsView: View {
                 label: "debt · 7d",
                 tint: Ink.warning
             )
-            Tile(symbol: "checkmark.circle", value: coverage, label: "logged")
-            Tile(symbol: "speedometer", value: efficiency, label: "efficiency")
+            Tile(symbol: "checkmark.circle", value: coverage, label: "nights logged")
+            Tile(symbol: "speedometer", value: efficiency, label: "time asleep in bed")
             Tile(
                 symbol: "sun.horizon.fill",
                 value: "\(Stats.napSessions(current).count)",
                 label: "naps",
-                tint: Color(hex: 0xFFC46B)
+                tint: SleepTint.nap
             )
         }
     }
@@ -197,7 +236,7 @@ struct TrendsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         metric(Fmt.duration(shape.onset), caption: "onset")
                         metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
-                        metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                        metric(deepPercent(shape.deep), caption: "deep")
                     }
                 } else {
                     HStack(spacing: 0) {
@@ -205,14 +244,32 @@ struct TrendsView: View {
                         rule
                         metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
                         rule
-                        metric("\(Int((shape.deep * 100).rounded()))%", caption: "deep")
+                        metric(deepPercent(shape.deep), caption: "deep")
                     }
+                }
+                if !stageShares.isEmpty {
+                    StageSplitBar(shares: stageShares)
+                    StageLegend(shares: stageShares)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
             .card()
         }
+    }
+
+    /// The measured stages of the nights in the selected range, as one split.
+    private var stageShares: [StageShare] {
+        StageSplit.shares(nights: nights)
+    }
+
+    /// The deep share shown on the card, read from the same split as the bar
+    /// beside it so the number and the key always agree.
+    private func deepPercent(_ fallback: Double) -> String {
+        if let deep = stageShares.first(where: { $0.kind == .deep }) {
+            return StageSplit.percent(deep.share)
+        }
+        return StageSplit.percent(fallback)
     }
 
     private func metric(_ value: String, caption: String) -> some View {
