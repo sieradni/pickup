@@ -35,11 +35,12 @@ final class ScenarioMatrixChecks: XCTestCase {
         return date
     }
 
-    /// The latest time the clock showed this hour and minute. It is always in
-    /// the past and never more than a day old, which is what the offer lives
-    /// for, so a fixed scenario holds at any run time.
+    /// The latest time the clock showed this hour and minute, at least three
+    /// hours ago so that a rest starting then is over. It is never much more
+    /// than a day old, which is what the offer lives for, so a fixed scenario
+    /// holds at any run time.
     private func recent(_ hour: Int, _ minute: Int = 0) -> Date {
-        let now = Date()
+        let now = Date().addingTimeInterval(-3 * 3600)
         guard let today = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now) else {
             return now
         }
@@ -63,7 +64,7 @@ final class ScenarioMatrixChecks: XCTestCase {
 
         func request() async -> Bool { true }
 
-        func rests(from start: Date, to end: Date) async throws -> [MotionRest] { history }
+        func rests(from start: Date, to end: Date, usualBed: Date?) async throws -> [MotionRest] { history }
     }
 
     @MainActor

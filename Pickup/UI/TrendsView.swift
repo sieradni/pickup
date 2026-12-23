@@ -16,20 +16,27 @@ struct TrendsView: View {
                     header
                     if store.sessions.isEmpty {
                         EmptyCard(
-                            symbol: "chart.bar.xaxis",
+                            symbol: "chart.bar.fill",
                             title: "No trends yet",
-                            message: "Averages, regularity and sleep debt appear here once there is a night to read them from."
+                            message: "After the first few nights this shows when you sleep, how long, and how steady it is."
                         )
-                        .padding(.top, 8)
                     } else {
                         picker
-                        chartCard
-                        tiles
-                        stages
+                        if current.isEmpty {
+                            EmptyCard(
+                                symbol: "calendar",
+                                title: "Nothing in this range",
+                                message: "Choose a longer one to see older nights."
+                            )
+                        } else {
+                            chartCard
+                            numbers
+                            stages
+                        }
                         insightList
                     }
                 }
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 30)
             }
@@ -53,11 +60,12 @@ struct TrendsView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text("Trends")
                 .font(.pickupTitle)
                 .foregroundStyle(Ink.text)
-            Text(current.isEmpty ? "—" : "\(nights.count) nights · \(current.count - nights.count) naps")
+                .accessibilityAddTraits(.isHeader)
+            Text(current.isEmpty ? "How you sleep over time" : Provenance.count(current))
                 .font(.pickupFootnote)
                 .foregroundStyle(Ink.dim)
         }
@@ -67,14 +75,15 @@ struct TrendsView: View {
         HStack(spacing: 4) {
             ForEach(ranges, id: \.self) { value in
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) { range = value }
+                    range = value
                 } label: {
                     Text(label(value))
-                        .font(.pickupFootnote)
+                        .font(.pickupLabel)
                         .foregroundStyle(range == value ? Ink.bg : Ink.dim)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: Layout.minTarget)
-                        .contentShape(Capsule())
                         .background {
                             if range == value {
                                 Capsule().fill(Ink.text)
@@ -83,34 +92,26 @@ struct TrendsView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(range == value ? .isSelected : [])
             }
         }
         .padding(4)
-        .background(Ink.surface.opacity(0.4), in: Capsule())
-        .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
+        .background(Ink.surface.opacity(0.6), in: Capsule())
     }
 
     private func label(_ days: Int) -> String {
         switch days {
-        case 14: return "2W"
-        case 30: return "1M"
-        default: return "3M"
+        case 14: return "2 weeks"
+        case 30: return "Month"
+        default: return "3 months"
         }
     }
 
+    // MARK: - When
+
     private var chartCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("SLEEP")
-                    .font(.pickupMicro)
-                    .tracking(1.6)
-                    .foregroundStyle(Ink.faded)
-                Spacer()
-                Text(current.isEmpty ? "—" : "\(Fmt.duration(Stats.dailyAverage(current, days: range, now: store.now))) / day")
-                    .font(.pickupCaption)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-            }
+            SectionTitle("When you slept")
             NightsTimeline(
                 sessions: current,
                 goal: store.prefs.goalHours,
@@ -120,10 +121,6 @@ struct TrendsView: View {
                 editing = NightRef(id: session.id)
             }
             timelineLegend
-            Text(timelineNote)
-                .font(.pickupMicro)
-                .foregroundStyle(Ink.faded)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .card()
@@ -132,125 +129,91 @@ struct TrendsView: View {
     /// What the bar colours mean, in a key that wraps with larger text.
     private var timelineLegend: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 76), spacing: 10, alignment: .leading)],
+            columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 220 : 128), spacing: 10, alignment: .leading)],
             alignment: .leading,
             spacing: 6
         ) {
-            legendDot(SleepTint.full, "Night")
-            legendDot(SleepTint.slight, "Slightly short")
+            legendDot(SleepTint.full, "Near your goal")
+            legendDot(SleepTint.slight, "A little short")
             legendDot(SleepTint.short, "Well short")
             legendDot(SleepTint.nap, "Nap")
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Night, slightly short, well short, nap")
+        .accessibilityElement(children: .combine)
     }
 
     private func legendDot(_ color: Color, _ label: String) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 8, height: 8)
             Text(label)
-                .font(.pickupMicro)
+                .font(.pickupCaption)
                 .foregroundStyle(Ink.dim)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
     }
 
-    private var timelineNote: String {
-        "Tap a bar to open that session. Colours compare each night with your \(Fmt.goal(store.prefs.goalHours)) goal."
-    }
+    // MARK: - Numbers
 
-    private var tileColumns: [GridItem] {
-        if typeSize.isAccessibilitySize {
-            return [GridItem(.flexible())]
+    private var numbers: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SectionTitle("On average")
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: 16, alignment: .topLeading),
+                    count: typeSize.isAccessibilitySize ? 1 : 2
+                ),
+                alignment: .leading,
+                spacing: 18
+            ) {
+                Tile(value: Fmt.duration(average), label: "asleep a day, naps included")
+                Tile(value: percent(Stats.efficiency(current)), label: "of your time in bed asleep")
+                Tile(value: clock(nights.map(\.bedtime)), label: "to bed")
+                Tile(value: clock(nights.map(\.wake)), label: "awake")
+                Tile(value: regularity, label: "regular: the same hours asleep from day to day")
+                Tile(value: Fmt.duration(debt), label: "under your goal over the last 7 days")
+            }
         }
-        return [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10)
-        ]
+        .padding(16)
+        .card()
     }
 
-    private var tiles: some View {
-        LazyVGrid(columns: tileColumns, spacing: 10) {
-            Tile(
-                symbol: "bed.double.fill",
-                value: Fmt.duration(Stats.dailyAverage(current, days: range, now: store.now)),
-                label: "average / day"
-            )
-            Tile(
-                symbol: "moon.zzz.fill",
-                value: Stats.averageDate(nights.map(\.bedtime)).map(Fmt.clock) ?? "—",
-                label: "average bedtime",
-                tint: Ink.dim
-            )
-            Tile(
-                symbol: "waveform.path.ecg",
-                value: regularity,
-                label: "regularity",
-                tint: Ink.positive
-            )
-            Tile(
-                symbol: "hourglass",
-                value: "\(Fmt.hours(Stats.debt(current, goalHours: store.prefs.goalHours, days: min(range, 7), now: store.now)))h",
-                label: "debt · 7d",
-                tint: Ink.warning
-            )
-            Tile(symbol: "checkmark.circle", value: coverage, label: "nights logged")
-            Tile(symbol: "speedometer", value: efficiency, label: "time asleep in bed")
-            Tile(
-                symbol: "sun.horizon.fill",
-                value: "\(Stats.napSessions(current).count)",
-                label: "naps",
-                tint: SleepTint.nap
-            )
-        }
+    private var average: TimeInterval {
+        Stats.dailyAverage(current, days: range, now: store.now)
     }
 
-    private var coverage: String {
-        guard let value = Stats.coverage(current, days: range, now: store.now) else { return "—" }
-        return "\(Int((value * 100).rounded()))%"
+    private var debt: TimeInterval {
+        Stats.debt(store.sessions, goalHours: store.prefs.goalHours, days: 7, now: store.now)
     }
 
-    private var efficiency: String {
-        guard let value = Stats.efficiency(current) else { return "—" }
-        return "\(Int((value * 100).rounded()))%"
+    private func clock(_ dates: [Date]) -> String {
+        Stats.averageDate(dates).map(Fmt.clock) ?? "–"
     }
 
+    private func percent(_ share: Double?) -> String {
+        guard let share else { return "–" }
+        return "\(Int((share * 100).rounded()))%"
+    }
+
+    /// Regularity follows the range picker like every number beside it.
     private var regularity: String {
-        // Regularity follows the range picker like every tile beside it.
-        guard let value = Stats.sri(store.sessions, days: range, now: store.now) else { return "—" }
+        guard let value = Stats.sri(store.sessions, days: range, now: store.now) else { return "–" }
         return "\(Int(max(0, value).rounded()))%"
     }
 
+    // MARK: - Stages
+
     @ViewBuilder
     private var stages: some View {
-        if let shape = Stats.shape(current) {
+        let shares = StageSplit.shares(nights: nights)
+        if let shape = Stats.shape(current), !shares.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("STAGES")
-                    .font(.pickupMicro)
-                    .tracking(1.6)
-                    .foregroundStyle(Ink.faded)
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 12) {
-                        metric(Fmt.duration(shape.onset), caption: "onset")
-                        metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
-                        metric(deepPercent(shape.deep), caption: "deep")
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        metric(Fmt.duration(shape.onset), caption: "onset")
-                        rule
-                        metric("\(Int(shape.wakings.rounded()))", caption: "wakes")
-                        rule
-                        metric(deepPercent(shape.deep), caption: "deep")
-                    }
-                }
-                if !stageShares.isEmpty {
-                    StageSplitBar(shares: stageShares)
-                    StageLegend(shares: stageShares)
-                }
+                SectionTitle("Stages")
+                StageSplitBar(shares: shares)
+                StageLegend(shares: shares)
+                Text("\(Fmt.duration(shape.onset)) to fall asleep and \(wakings(shape.wakings)) a night, on average.")
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
@@ -258,68 +221,36 @@ struct TrendsView: View {
         }
     }
 
-    /// The measured stages of the nights in the selected range, as one split.
-    private var stageShares: [StageShare] {
-        StageSplit.shares(nights: nights)
+    private func wakings(_ value: Double) -> String {
+        let count = Int(value.rounded())
+        return "\(count) waking\(count == 1 ? "" : "s")"
     }
 
-    /// The deep share shown on the card, read from the same split as the bar
-    /// beside it so the number and the key always agree.
-    private func deepPercent(_ fallback: Double) -> String {
-        if let deep = stageShares.first(where: { $0.kind == .deep }) {
-            return StageSplit.percent(deep.share)
-        }
-        return StageSplit.percent(fallback)
-    }
+    // MARK: - Insights
 
-    private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.pickupValue)
-                .monospacedDigit()
-                .foregroundStyle(Ink.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(caption)
-                .font(.pickupMicro)
-                .foregroundStyle(Ink.faded)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var rule: some View {
-        Rectangle()
-            .fill(Ink.line)
-            .frame(width: 1, height: 30)
-            .padding(.horizontal, 12)
-    }
-
+    @ViewBuilder
     private var insightList: some View {
         let items = Insights.build(store.sessions, goalHours: store.prefs.goalHours, now: store.now)
-        return VStack(spacing: 8) {
-            ForEach(items) { item in
-                HStack(spacing: 12) {
-                    Image(systemName: item.symbol)
-                        .font(.pickupFootnote)
-                        .foregroundStyle(Ink.dim)
-                        .frame(minWidth: 22, alignment: .leading)
-                    Text(item.value)
-                        .font(.pickupHeadline)
-                        .monospacedDigit()
-                        .foregroundStyle(Ink.text)
-                    Text(item.label)
-                        .font(.pickupFootnote)
-                        .foregroundStyle(Ink.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                SectionTitle("What stands out")
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Image(systemName: item.symbol)
+                            .font(.pickupFootnote)
+                            .foregroundStyle(Ink.accent)
+                            .frame(minWidth: 22)
+                            .accessibilityHidden(true)
+                        Text(item.text)
+                            .font(.pickupLabel)
+                            .foregroundStyle(Ink.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    Ink.surface.opacity(0.34),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                )
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .card()
         }
     }
 }

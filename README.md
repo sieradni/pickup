@@ -14,7 +14,7 @@ https://raw.githubusercontent.com/sieradni/pickup/main/source.json
 
 That installs `Pickup.ipa`, which carries **no HealthKit entitlement**. It signs
 and installs on a free Apple ID. Nights come from motion history and phone use,
-and Now, Trends, Log and the nightly editor are complete on their own. The
+and Now, Trends, Log and the editor are complete on their own. The
 Settings sheet shows no Health rows, because there is nothing behind them.
 
 `PickupHealth.ipa`, attached to the same release, adds Health read and write:
@@ -32,74 +32,63 @@ one stops launching after 7 days unless SideStore refreshes it.
 
 | Signal | Used for |
 | --- | --- |
-| Motion history: the phone stops moving | bedtime, including nights you never opened the app for |
-| Motion history: the phone starts moving again | wake time |
-| Motion history: short movement inside a night | awake time inside the session, so a trip out of bed does not cut the night in two |
-| A rest under three hours, by day | a possible nap, offered once, when it lasts at least 45 minutes |
-| Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period inside the session, after the first half hour |
-| Marked bedtime, or the last time the phone was used | bedtime when motion is unavailable |
-| A background probe aimed at your usual wake time, else the next app open | wake time when motion is unavailable |
+| Motion history: the phone lies still | bedtime, including nights you never opened the app for |
+| Motion history: the phone is picked up and used | wake time |
+| Motion history: handling or steps inside a night | awake time inside it, so a trip out of bed does not cut the night in two |
+| A daytime rest of 45 minutes to three hours, or of five hours and more | one question on Now: were you asleep? |
+| Pickup opened, or the phone unlocked at the background probe, inside a sleep | a short awake period, after the first half hour |
+| The Going to sleep button, or the last time the app was used | bedtime when motion is unavailable |
+| A background probe near your usual wake, else the next time you open the app | wake time when motion is unavailable |
 | Apple Health sleep samples (Health build only) | stages and correcting the window |
 
-Sessions are first-class: a night, and as many naps as the day holds. One is
-only a night when the phone went down in the evening and came back after at
-least three hours; a shorter daytime rest is a nap. A session you marked is
-never overruled by an inferred one, and sessions are told apart by their
-windows rather than by the day, so a nap can sit beside the night it followed.
-Motion history is read each launch, since iOS keeps seven days of it, and any
-rest of twenty minutes or more is classified; a daytime rest is offered only
-from forty-five minutes. Anything the app gets wrong is
-two taps from correct, and a session can be typed in by hand from Log: the +
-button, the add row under a day, or any day shown as having no sleep. Deleting
-asks first and can be undone from any screen, and a removed window is
-remembered, so neither Motion nor Health offers it back at the next launch. The
-editor has a Night/Nap switch, bed, wake, time asleep and a note.
+**You do not have to open the app.** iOS keeps seven days of motion history, and
+Pickup reads it whenever it runs: at a background probe near your usual wake
+time, and each time you open it. Opening it at 14:00, or five days later, records
+the same nights as opening it the moment you got up. Motion access is asked for
+by a card on Now, and never before you press its button.
 
-A night stays one record when it is interrupted. Movement of up to forty-five
-minutes inside a night already under way — a trip to the bathroom — is kept as
-awake time instead of splitting the sleep, so the hours before it are not
-thrown away, as long as the phone settles again by 06:00. Movement after that,
-or for longer than forty-five minutes, ends the night as it always did: a phone
-left on a table after getting up is not more sleep. Phone use counts the same
-way: when Pickup is opened, or the background probe finds the phone unlocked,
-at least half an hour after bed and well before your usual wake, that moment
-is an awake period inside the night rather than the wake that ends it. The
-first half hour is taken as falling asleep, so it adds no awake time.
-Opening the app at 03:00 keeps the night that began at 23:00, and the session
-it closes says how long you were awake inside it. iOS does not show a
-background app what other apps do, so this is a lower bound on awake time, not
-a full record of it. A bedtime from 19:00 counts as a night, and a daytime rest
-that ends after 21:00 is the evening, not a nap.
+**A night** starts when the phone goes still from 19:00 on and lasts at least
+three hours. Scrolling in bed is not sleep: the phone has to lie still, not just
+stay in one place. An evening on the sofa is left out, unless the stillness runs
+on into your usual bedtime. Being up for as long as 45 minutes before 06:00
+stays inside the night as awake time, and as long as 90 minutes if the phone
+never left the bedside. After 06:00 a pickup ends the night, unless the phone
+soon goes still again for another hour and a half: that is a lie-in.
 
-Motion writes nights; it asks about naps. A still phone by day is not proof of
-sleep — a desk, a sofa and a nap look the same — so the day's longest rest of
-forty-five minutes or more becomes one question on Now: add it, or say no and
-that day is not asked about again. Nothing is stored, counted, sent to Health
-or shown in the Log until it is added, so a day of short checks cannot fill the
-log with naps. Naps you add yourself, and naps from Apple Health, are stored as
-before, and a day can still hold as many naps as you enter. A short rest that
-starts before midnight and ends after it is a nap on the day it ended, so a
-late doze is not lost to the calendar.
+**By day** a still phone proves little. A desk, a sofa and a nap look the same,
+so the longest rest of the day becomes one question. Nothing is stored, counted
+or sent to Health until you say yes, and no means that day is not asked about
+again. A sleep of five hours or more that starts by day, as after a night shift,
+is asked about too when the day has no night. After three such days in two weeks
+it counts as your habit and is recorded without asking.
 
-Two shapes still fall outside these rules. A sleep that starts between 06:00
-and 19:00 — a night shift, for example — is not recorded as a night unless you
-enter it. And a phone that sits still on a table during the day can be offered
-as a nap; one question a day keeps that cheap, and a no keeps it out.
+**Without motion access** the times come from the button and from when the
+app is open. If you open it long after your usual wake, that moment is not taken
+for the wake: Pickup uses your usual time and labels the night *Estimated*.
 
-Every session the app detected can be cleared in bulk: Log says how many there
-are, and Clean up removes all of them or only the naps, after one question.
-Sessions typed in by hand and sessions from Apple Health are kept, the removed
-windows are not detected again, and one Undo restores the lot.
+**The Going to sleep button** is optional. It fixes the bedtime, and the wake still comes
+from motion when you forget to press it again. Pressing it a second time within
+20 minutes cancels it and records nothing.
 
-A new session opens on the app's own guess rather than a fixed 23:00: the middle
-of your recent nights, your last night, or the last time you used the phone,
-with one tap to swap between them and a nudge either way on each time. Now says
-when a session was added automatically, offers to adjust or accept it, and stops
-asking once it has been looked at.
+iOS does not show a background app what other apps do, so awake time is a lower
+bound, not a full record. The background probe runs when iOS allows it; when it
+does not, the night is recorded the next time you open the app.
 
-The Now screen lists today's sessions in order and totals them, the Log shows
-every session of a day, and Trends counts a day rather than a night: the daily
-average, the deficit and the regularity index all include naps.
+### Correcting it
+
+Now shows what was recorded and how the app knows, with *Looks right* and
+*Adjust*. A time you entered or corrected is never overruled. Sessions can be
+added from Now or Log on any date, starting from the app's best guess. Changing a
+time in the editor puts it on the right side of midnight, and the session becomes
+a night or a nap by its length. Deleting can be undone for a few seconds, and a
+deleted window is not detected again. The menu in Log clears everything the app
+detected, or only the naps.
+
+**Morning summary**, off until you turn it on in Settings, sends one quiet
+notification once a night has been recorded in the background.
+
+Trends counts days rather than nights: the daily average, the shortfall and the
+regularity all include naps.
 
 The regularity figure is the Sleep Regularity Index: the chance that any
 5-minute window 24 hours apart holds the same sleep/wake state. It rides out
@@ -130,6 +119,10 @@ guard, and both configurations, then publishes `Pickup.ipa` and
 `PickupHealth.ipa` to a `v<version>` release and syncs `source.json` to the
 free-signed build.
 
+A push to a `preview/` branch runs the same checks and builds, then walks through
+the app in a simulator on made-up sleep and keeps a picture of every screen as
+the `screens` artifact. It publishes nothing.
+
 The version is bumped by the pipeline, so a push never republishes one that has
 already shipped: `scripts/version.py` takes the higher of `MARKETING_VERSION`
 in `project.yml` and the newest release tag, and increments the patch. Push a
@@ -141,6 +134,7 @@ patch. The pipeline commits its bump back to `main` with `[skip ci]`.
 Pickup/Core   models, persistence, motion and pickup detection, Health, statistics
 Pickup/UI     screens and the timeline renderer
 PickupChecks  executed checks for the store, detection, colour, provenance and user-scenario rules
+PickupTour    a walk through every screen, for pictures
 Support       Info.plists and entitlements for each configuration
 scripts       release manifest sync, design guard
 ```

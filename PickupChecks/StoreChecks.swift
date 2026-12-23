@@ -35,8 +35,8 @@ final class StoreChecks: XCTestCase {
     /// The same folder opened afresh, which is what a relaunch sees. The probe
     /// scheduler is not part of what is being checked.
     @MainActor
-    private func open() -> Store {
-        let store = Store(folder: folder) { _ in }
+    private func open(clock: @escaping () -> Date = { Date() }) -> Store {
+        let store = Store(folder: folder, schedule: { _ in }, clock: clock)
         store.load()
         store.setHaptics(false)
         return store
@@ -132,11 +132,12 @@ final class StoreChecks: XCTestCase {
         )
         XCTAssertEqual(second.sessions.count, 1, "a running session must not be recorded as finished")
 
-        // Finishing it writes exactly one session.
-        second.toggleSleep()
-        XCTAssertFalse(second.sleeping)
-        XCTAssertEqual(second.sessions.count, 2)
-        XCTAssertEqual(second.sessions.filter { $0.bedtime == bedtime }.count, 1)
+        // Finishing it hours later writes exactly one session.
+        let later = open(clock: { bedtime.addingTimeInterval(8 * 3600) })
+        later.toggleSleep()
+        XCTAssertFalse(later.sleeping)
+        XCTAssertEqual(later.sessions.count, 2)
+        XCTAssertEqual(later.sessions.filter { $0.bedtime == bedtime }.count, 1)
 
         let third = open()
         XCTAssertFalse(third.sleeping)
@@ -152,6 +153,23 @@ final class StoreChecks: XCTestCase {
         await third.refresh()
         XCTAssertFalse(third.sleeping)
         XCTAssertEqual(third.sessions.count, 2, "a finished session was reopened")
+    }
+
+    /// Pressing Sleep and taking it back is not a twenty minute nap.
+    @MainActor
+    func testAPressTakenBackRecordsNothing() {
+        var time = at(-1, 14)
+        let store = open(clock: { time })
+        store.toggleSleep()
+        XCTAssertTrue(store.justStarted)
+
+        time = time.addingTimeInterval(3 * 60)
+        store.tick(time)
+        store.toggleSleep()
+
+        XCTAssertFalse(store.sleeping)
+        XCTAssertTrue(store.sessions.isEmpty)
+        XCTAssertTrue(open().sessions.isEmpty)
     }
 
     /// A session the app recorded on its own is offered exactly once: until it

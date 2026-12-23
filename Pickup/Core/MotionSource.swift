@@ -7,7 +7,9 @@ protocol MotionSource: AnyObject {
     var available: Bool { get }
     var state: MotionState { get }
     func request() async -> Bool
-    func rests(from start: Date, to end: Date) async throws -> [MotionRest]
+    /// The rests in a stretch of history. `usualBed` carries the usual bedtime
+    /// as its clock time, so an evening on the sofa is not read as the night.
+    func rests(from start: Date, to end: Date, usualBed: Date?) async throws -> [MotionRest]
 }
 
 enum MotionState: String, Sendable {

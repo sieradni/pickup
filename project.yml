@@ -15,8 +15,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
-    MARKETING_VERSION: "1.7.0"
-    CURRENT_PROJECT_VERSION: "107000"
+    MARKETING_VERSION: "1.8.0"
+    CURRENT_PROJECT_VERSION: "108000"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     GENERATE_INFOPLIST_FILE: NO
@@ -68,12 +68,27 @@ targets:
       - path: Pickup/Core/MotionSource.swift
       - path: Pickup/Core/Feedback.swift
       - path: Pickup/Core/PickupTask.swift
+      - path: Pickup/Core/Summary.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sieradni.pickup.checks
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_EMIT_LOC_STRINGS: NO
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""
+
+  PickupTour:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PickupTour
+    dependencies:
+      - target: Pickup
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sieradni.pickup.tour
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Pickup
 
 schemes:
   Pickup:
@@ -92,3 +107,13 @@ schemes:
     test:
       targets:
         - PickupChecks
+
+  PickupTour:
+    build:
+      targets:
+        Pickup: [test]
+        PickupTour: [test]
+    test:
+      config: Debug
+      targets:
+        - PickupTour

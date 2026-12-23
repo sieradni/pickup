@@ -2,8 +2,9 @@ import BackgroundTasks
 import Foundation
 import OSLog
 
-/// Records the first time the phone is picked up after a night, even when the
-/// app is not on screen. iOS runs the probe opportunistically after unlock.
+/// Records the night while the app is closed: it reads the motion history the
+/// phone kept, so nobody has to open the app in the morning. iOS decides when
+/// it runs; whatever it misses is read the next time the app is opened.
 enum PickupTask {
     static let identifier = "com.sieradni.pickup.probe"
 
@@ -15,13 +16,25 @@ enum PickupTask {
     private(set) static var scheduleError: Error?
 
     static func register() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             let date = Date()
-            Task { @MainActor in
-                let recorded = Store.shared.recordProbe(date)
-                schedule(at: Probe.after(date, recorded: recorded))
+            // Booked before anything else runs: if the system cuts this short,
+            // the next look is already on the calendar.
+            schedule(at: Probe.after(date, recorded: false))
+            let work = Task { @MainActor in
+                let store = Store.shared
+                let recorded = await store.probe(date)
+                // Reported exactly once, and only when the night is on disk.
+                // Saying so any earlier lets the phone suspend the app halfway
+                // through reading its motion history.
+                guard !Task.isCancelled else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                schedule(at: Probe.following(date, recorded: recorded, sessions: store.sessions))
+                task.setTaskCompleted(success: true)
             }
-            task.setTaskCompleted(success: true)
+            task.expirationHandler = { work.cancel() }
         }
     }
 

@@ -4,61 +4,56 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 24
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Ink.bg.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 12) {
-                        goal
-                        sensorsCard
-                        miscCard
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if let issue = store.storageIssue {
+                        StorageNotice(text: issue.message)
                     }
-                    .padding(20)
+                    goal
+                    detection
+#if HEALTHKIT
+                    healthSection
+#endif
+                    general
+                    footer
                 }
-                .scrollIndicators(.hidden)
+                .padding(20)
             }
+            .scrollIndicators(.hidden)
+            .background(Ink.bg)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Text("Settings")
-                        .font(.pickupHeadline)
-                        .foregroundStyle(Ink.text)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.pickupCaption)
-                            .foregroundStyle(Ink.dim)
-                    }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .font(.pickupBody)
+                        .foregroundStyle(Ink.accent)
+                        .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget)
                 }
             }
             .toolbarBackground(Ink.bg, for: .navigationBar)
         }
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(500), .large])
+        .presentationDetents([.large])
         .presentationBackground(Ink.bg)
     }
 
     private var goal: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "target")
-                    .font(.pickupFootnote)
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 22)
-                Text("Goal")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Sleep goal")
                     .font(.pickupLabel)
                     .foregroundStyle(Ink.text)
                 Spacer()
                 Text(Fmt.goal(store.prefs.goalHours))
-                    .font(.pickupBody)
+                    .font(.pickupValue)
                     .monospacedDigit()
                     .foregroundStyle(Ink.text)
-                    .contentTransition(.numericText())
             }
+            .accessibilityHidden(true)
             Slider(
                 value: Binding(
                     get: { store.prefs.goalHours },
@@ -68,41 +63,67 @@ struct SettingsView: View {
                 step: 0.25
             )
             .tint(Ink.accent)
+            .frame(minHeight: Layout.minTarget)
+            .accessibilityLabel("Sleep goal")
+            .accessibilityValue(Fmt.goal(store.prefs.goalHours))
         }
         .padding(16)
-        .card(radius: 20)
+        .card()
     }
 
-    /// What the sensors section promises, which differs by build.
-    private var privacyLine: String {
-#if HEALTHKIT
-        "Motion and Health are read on this phone and stay on it. Nothing is uploaded."
-#else
-        "Motion is read on this phone and stays on it. Nothing is uploaded."
-#endif
-    }
+    // MARK: - Finding sleep
 
-    /// Health rows only exist in the build that carries the capability.
-    private var sensorsCard: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "lock.fill")
-                    .font(.pickupFootnote)
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 22)
-                Text(privacyLine)
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.faded)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+    private var detection: some View {
+        section("Finding sleep") {
+            toggleRow(
+                symbol: "wand.and.stars",
+                title: "Find sleep automatically",
+                detail: "Reads when this phone lay still and when it was picked up.",
+                isOn: Binding(
+                    get: { store.detection == .on },
+                    set: { value in Task { await store.setMotionRead(value) } }
+                )
+            )
+            .disabled(store.detection == .unavailable || store.detection == .denied)
+            if store.detection == .denied {
+                notice("Motion access is off for Pickup.", canOpenSettings: true)
+            } else if store.detection == .unavailable {
+                notice("This device keeps no motion history, so times are read from when you open the app.")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
             divider
+            toggleRow(
+                symbol: "sun.horizon.fill",
+                title: "Ask about daytime rests",
+                detail: "A long rest by day is a question first. It never counts by itself.",
+                isOn: Binding(
+                    get: { store.prefs.napDetection },
+                    set: { value in Task { await store.setNapDetection(value) } }
+                )
+            )
+            .disabled(store.detection != .on)
+            divider
+            toggleRow(
+                symbol: "bell.fill",
+                title: "Morning summary",
+                detail: "A quiet notification with last night's sleep.",
+                isOn: Binding(
+                    get: { store.prefs.morningSummary },
+                    set: { value in Task { await store.setMorningSummary(value) } }
+                )
+            )
+            if store.prefs.morningSummary, UIApplication.shared.backgroundRefreshStatus != .available {
+                notice("Background App Refresh is off, so the summary cannot be sent.", canOpenSettings: true)
+            }
+        }
+    }
+
 #if HEALTHKIT
+    private var healthSection: some View {
+        section("Apple Health") {
             toggleRow(
                 symbol: "heart.fill",
-                title: "Health",
+                title: "Read sleep",
+                detail: "Uses sleep from a watch or another app when Health has it.",
                 isOn: Binding(
                     get: { store.prefs.healthRead },
                     set: { value in Task { await store.setHealthRead(value) } }
@@ -111,132 +132,110 @@ struct SettingsView: View {
             divider
             toggleRow(
                 symbol: "square.and.arrow.down",
-                title: "Save sessions",
+                title: "Save sleep",
+                detail: "Writes your nights and naps to Health.",
                 isOn: Binding(
                     get: { store.prefs.healthWrite },
                     set: { value in Task { await store.setHealthWrite(value) } }
                 )
             )
-            divider
-#endif
-            toggleRow(
-                symbol: "figure.walk.motion",
-                title: "Motion",
-                isOn: Binding(
-                    get: { store.prefs.motionRead },
-                    set: { value in Task { await store.setMotionRead(value) } }
-                )
-            )
-            divider
-            toggleRow(
-                symbol: "sun.horizon.fill",
-                title: "Offer naps",
-                isOn: Binding(
-                    get: { store.prefs.napDetection },
-                    set: { value in Task { await store.setNapDetection(value) } }
-                )
-            )
-#if HEALTHKIT
-            if store.health == .denied || store.health == .unavailable {
-                divider
-                warning(
-                    store.health == .denied ? "Health access is off." : "Health is not available on this device.",
-                    canOpenSettings: store.health == .denied
-                )
-            }
-#endif
-            if store.motion == .denied || store.motion == .unavailable {
-                divider
-                warning(
-                    store.motion == .denied ? "Motion access is off." : "Motion is not available on this device.",
-                    canOpenSettings: store.motion == .denied
-                )
+            if store.health == .denied {
+                notice("Health access is off for Pickup.", canOpenSettings: true)
+            } else if store.health == .unavailable {
+                notice("Health is not available on this device.")
             }
         }
-        .card(radius: 20)
+    }
+#endif
+
+    private var general: some View {
+        section("General") {
+            toggleRow(
+                symbol: "hand.tap.fill",
+                title: "Haptics",
+                detail: nil,
+                isOn: Binding(
+                    get: { store.prefs.haptics },
+                    set: { store.setHaptics($0) }
+                )
+            )
+        }
+    }
+
+    private var footer: some View {
+        Text("Your sleep stays on this phone. Nothing is uploaded.\nPickup \(version)")
+            .font(.pickupFootnote)
+            .foregroundStyle(Ink.faded)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - Pieces
+
+    private func section<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(title)
+            VStack(spacing: 0) {
+                content()
+            }
+            .card()
+        }
     }
 
     private var divider: some View {
         Rectangle().fill(Ink.line).frame(height: 1)
     }
 
-    private var miscCard: some View {
-        VStack(spacing: 0) {
-            if let issue = store.storageIssue {
-                warning(issue.message)
-                divider
-            }
-            toggleRow(
-                symbol: "iphone.radiowaves.left.and.right",
-                title: "Haptics",
-                isOn: Binding(
-                    get: { store.prefs.haptics },
-                    set: { store.setHaptics($0) }
-                )
-            )
-            Rectangle().fill(Ink.line).frame(height: 1)
-            HStack(spacing: 12) {
-                Image(systemName: "moon.stars.fill")
+    private func toggleRow(
+        symbol: String,
+        title: String,
+        detail: String?,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: symbol)
                     .font(.pickupFootnote)
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 22)
-                Text("Pickup")
-                    .font(.pickupLabel)
-                    .foregroundStyle(Ink.text)
-                Spacer()
-                Text(version)
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.faded)
+                    .foregroundStyle(Ink.accent)
+                    .frame(width: iconWidth)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.pickupLabel)
+                        .foregroundStyle(Ink.text)
+                    if let detail {
+                        Text(detail)
+                            .font(.pickupCaption)
+                            .foregroundStyle(Ink.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: Layout.rowHeight)
         }
-        .card(radius: 20)
+        .tint(Ink.accent)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: Layout.rowHeight)
     }
 
-    private func warning(_ text: String, canOpenSettings: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.pickupMicro)
+    private func notice(_ text: String, canOpenSettings: Bool = false) -> some View {
+        HStack(spacing: 10) {
             Text(text)
-                .font(.pickupCaption)
+                .font(.pickupFootnote)
+                .foregroundStyle(Ink.warning)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if canOpenSettings {
-                Button("Settings") { openSettings() }
-                    .font(.pickupCaption)
+                Button("Settings") { PhoneSettings.open() }
+                    .font(.pickupLabel)
                     .foregroundStyle(Ink.accent)
                     .frame(minHeight: Layout.minTarget)
             }
         }
-        .foregroundStyle(Ink.warning)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    private func openSettings() {
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
-    }
-
-    private func toggleRow(symbol: String, title: String, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.pickupFootnote)
-                .foregroundStyle(Ink.dim)
-                .frame(width: 22)
-            Text(title)
-                .font(.pickupLabel)
-                .foregroundStyle(Ink.text)
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .tint(Ink.accent)
-                .frame(minHeight: Layout.minTarget)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
-        .frame(minHeight: Layout.rowHeight)
+        .padding(.bottom, 8)
     }
 
     private var version: String {

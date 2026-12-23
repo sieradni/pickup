@@ -33,9 +33,22 @@ enum StorageIssue: Equatable, Sendable {
     }
 }
 
-/// Owns every session on the device and decides how sleep is measured:
-/// a marked bedtime, the gap between two pickups, or Health when it knows
-/// better. A day may hold a night and any number of naps; sessions are told
+/// Whether the phone can find sleep by itself, and what is in the way if not.
+enum DetectionState: Equatable, Sendable {
+    case on
+    /// Nobody has been asked for motion access yet.
+    case notAsked
+    /// Switched off in the app.
+    case off
+    /// Refused in the phone's settings, which only the person can change.
+    case denied
+    /// The device keeps no motion history.
+    case unavailable
+}
+
+/// Owns every session on the device and decides how sleep is measured: motion
+/// history first, then a marked bedtime or the gap between two pickups, and
+/// Health when it knows better. A day may hold a night and any number of naps; sessions are told
 /// apart by their windows, never by the day alone.
 @MainActor
 final class Store: ObservableObject {
@@ -68,11 +81,13 @@ final class Store: ObservableObject {
     /// Where the background probe is booked. Injected so a check can run a
     /// store without the background scheduler.
     private let schedule: (Date) -> Void
+    private let notifier: any SleepNotifier
+    /// The time. Injected so a check can open the app at any hour of a day.
+    private let clock: () -> Date
     private var loaded = false
     private var importing = false
-    private var importingMotion = false
+    private var refreshing: Task<Void, Never>?
     private var lastImport: Date?
-    private var lastMotion: Date?
     /// Windows the user deleted, so no import offers them back at a later
     /// launch. Persisted beside the sessions.
     private var deletedWindows: [DeletedWindow] = []
@@ -86,24 +101,39 @@ final class Store: ObservableObject {
     init(
         folder: URL,
         schedule: @escaping (Date) -> Void = { PickupTask.schedule(at: $0) },
-        motion: any MotionSource = MotionClient()
+        motion: any MotionSource = MotionClient(),
+        notifier: any SleepNotifier = SystemNotifier(),
+        clock: @escaping () -> Date = { Date() }
     ) {
         self.folder = folder
         self.schedule = schedule
         self.motions = motion
+        self.notifier = notifier
+        self.clock = clock
+        self.now = clock()
     }
 
     // MARK: - Reading
 
     var sleeping: Bool { tracking.bedtime != nil }
 
+    /// Whether the running session is still too short to be a sleep, so ending
+    /// it takes the press back instead of recording one.
+    var justStarted: Bool { sleeping && elapsed < SessionKind.napFloor }
+
+    var detection: DetectionState {
+        switch motion {
+        case .unavailable: return .unavailable
+        case .denied: return .denied
+        case .unknown: return prefs.motionRead ? .notAsked : .off
+        case .granted: return prefs.motionRead ? .on : .off
+        }
+    }
+
     var elapsed: TimeInterval {
         guard let bedtime = tracking.bedtime else { return 0 }
         return max(0, now.timeIntervalSince(bedtime))
     }
-
-    /// The most recent session, night or nap.
-    var lastSession: SleepSession? { sessions.first }
 
     func session(_ id: UUID) -> SleepSession? { sessions.first { $0.id == id } }
 
@@ -145,7 +175,18 @@ final class Store: ObservableObject {
         return latest
     }
 
-    /// A daytime rest motion found and would call a nap. It is a question, not
+    /// Nights recorded over the last week that nobody has looked at, other than
+    /// the one already being asked about: what the app did on its own while it
+    /// was not opened.
+    var addedWhileAway: [SleepSession] {
+        let current = pendingReview?.id
+        return sessions.filter {
+            $0.source == .pickup && !$0.reviewed && $0.id != current
+                && $0.wake > now.addingTimeInterval(-8 * 24 * 3600)
+        }
+    }
+
+    /// A daytime rest motion found that may have been sleep. It is a question, not
     /// a record: nothing is counted, saved or sent to Health until it is
     /// accepted, and a day is only asked about once.
     var napOffer: SleepSession? {
@@ -194,17 +235,27 @@ final class Store: ObservableObject {
                 for: day,
                 sessions: sessions,
                 goalHours: prefs.goalHours,
-                now: Date(),
+                now: clock(),
                 phoneDown: tracking.bedtime,
                 lastActive: tracking.lastActive
             )
         case .nap:
-            return SleepSuggestions.napOptions(for: day, sessions: sessions, now: Date())
+            return SleepSuggestions.napOptions(for: day, sessions: sessions, now: clock())
         }
     }
 
     func suggestion(kind: SessionKind, day: Date) -> SleepSuggestion? {
         suggestions(kind: kind, day: day).first
+    }
+
+    /// Accepts everything recorded while the app was closed, in one answer.
+    func markAllReviewed() {
+        load()
+        guard sessions.contains(where: { $0.source == .pickup && !$0.reviewed }) else { return }
+        for index in sessions.indices where sessions[index].source == .pickup {
+            sessions[index].reviewed = true
+        }
+        saveSessions()
     }
 
     /// Marks a detected session as looked at, so the Now screen stops offering
@@ -236,27 +287,78 @@ final class Store: ObservableObject {
     private func loadDeletions() {
         // A deletion outlives the history both imports look at, so a night the
         // user threw away is never offered back at a later launch.
-        let now = Date()
+        let now = clock()
         deletedWindows = (read([DeletedWindow].self, "deleted.json") ?? [])
             .filter { $0.expires > now }
         deletionsLoaded = true
     }
 
+    /// Brings the log up to date. Launching and coming to the front both ask
+    /// for this at once, so a second call waits for the first instead of
+    /// deciding what a night was before its motion history has been read.
     func refresh() async {
+        if let refreshing {
+            await refreshing.value
+            return
+        }
+        let work = Task { await update() }
+        refreshing = work
+        await work.value
+        refreshing = nil
+    }
+
+    private func update() async {
         load()
-        now = Date()
+        now = clock()
         syncSensorState()
         expireNapOffer()
+        notifier.clear()
 #if HEALTHKIT
         if prefs.healthRead {
             await importHealth()
         }
 #endif
-        closeRunning(at: now)
-        if prefs.motionRead {
-            await importMotion()
-        }
+        // The history comes first. This moment is when the app was opened,
+        // which is only the wake when nothing better is known.
+        let rests = await readMotion()
+        closeRunning(at: now, rests: rests)
+        if let rests { record(rests, at: now) }
         schedule(Probe.next(from: now, sessions: sessions))
+    }
+
+    /// Records the night while the app is closed. Returns whether it is done,
+    /// so the caller knows whether to look again this morning.
+    func probe(_ date: Date) async -> Bool {
+        load()
+        now = date
+        let picked = recordProbe(date)
+        guard let rests = await readMotion() else { return picked }
+
+        // Nobody is here to say they are awake, so a rest has to have been over
+        // for a while: a minute of movement at 06:10 is not a morning.
+        let over = rests.filter { $0.closed && date.timeIntervalSince($0.end) >= Self.settled }
+        if let bedtime = tracking.bedtime, let rest = WakeEvidence.rest(after: bedtime, in: over) {
+            finish(bedtime: bedtime, rest: rest)
+        }
+        record(over, at: date)
+
+        guard let night = sessions.first(where: {
+            $0.kind == .night && $0.source != .manual && $0.wake > date.addingTimeInterval(-12 * 3600)
+        }) else { return false }
+        await announce(night)
+        return true
+    }
+
+    /// How long a night has to have been over before it is recorded unseen.
+    static let settled: TimeInterval = 20 * 60
+
+    private func announce(_ night: SleepSession) async {
+        guard prefs.morningSummary, !night.reviewed else { return }
+        if let last = tracking.announced, night.wake.timeIntervalSince(last) < 4 * 3600 { return }
+        guard await notifier.allowed() else { return }
+        tracking.announced = night.wake
+        saveTracking()
+        await notifier.send(MorningSummary(night))
     }
 
     func tick(_ date: Date) {
@@ -265,7 +367,7 @@ final class Store: ObservableObject {
 
     func noteBackground() {
         load()
-        let date = Date()
+        let date = clock()
         let night = tracking.lastActive.map {
             SessionRules.nightInProgress(from: $0, to: date)
         } ?? false
@@ -285,7 +387,7 @@ final class Store: ObservableObject {
         load()
         guard UIApplication.shared.isProtectedDataAvailable else { return false }
         let hour = Calendar.current.component(.hour, from: date)
-        guard hour >= 3, hour <= 15 else { return false }
+        guard (3...15).contains(hour) || WakeWindow.isMorning(date, sessions: sessions) else { return false }
 
         if let bedtime = tracking.bedtime, date.timeIntervalSince(bedtime) < 4 * 3600 {
             // Unlocked soon after bed: awake inside the sleep, not its end.
@@ -307,14 +409,21 @@ final class Store: ObservableObject {
     func toggleSleep() {
         load()
         if let bedtime = tracking.bedtime {
-            let picked = min(tracking.wakeProbe ?? Date(), Date())
-            let wake = max(picked, bedtime.addingTimeInterval(SessionKind.napFloor))
+            let wake = min(tracking.wakeProbe ?? clock(), clock())
+            guard wake.timeIntervalSince(bedtime) >= SessionKind.napFloor else {
+                // Too short to be a sleep: the press was a mistake, and no
+                // twenty minutes are invented to make a record out of it.
+                discardRunning()
+                Feedback.tap(prefs.haptics)
+                return
+            }
             // The window decides what it was: a nap stays a nap. The session is
             // written now, so a relaunch can never see it as still running.
-            finish(bedtime: bedtime, wake: wake, source: .manual)
+            finish(bedtime: bedtime, wake: wake, source: .manual, basis: nil)
             Feedback.success(prefs.haptics)
         } else {
-            tracking.bedtime = Date()
+            tracking.bedtime = clock()
+            now = clock()
             tracking.wakeProbe = nil
             // Marks belong to the sleep they were seen in.
             tracking.awake = []
@@ -323,42 +432,97 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Closes the session the phone was left in, if this moment is a pickup.
-    /// A session nobody stopped is a detection, not something typed in, and a
-    /// press left running for days is ended where a night would have ended.
-    func closeRunning(at date: Date) {
+    /// Closes the session the phone was left in. What motion saw decides when
+    /// it ended; without that, this moment does if it could be the pickup, and
+    /// the usual wake if the app was only opened long afterwards. A session
+    /// nobody stopped is a detection, not something typed in.
+    func closeRunning(at date: Date, rests: [MotionRest]? = nil) {
         if let bedtime = tracking.bedtime {
-            let wake = min(tracking.wakeProbe ?? date, date)
-            if isMorning(wake, after: bedtime) {
-                finish(bedtime: bedtime, wake: wake, source: .pickup)
-                return
-            }
-            switch SessionRecovery.resolve(
+            closeMarked(bedtime, at: date, rests: rests ?? [])
+        } else if let last = tracking.lastActive {
+            closeGap(from: last, at: date, rests: rests ?? [])
+        }
+    }
+
+    private func closeMarked(_ bedtime: Date, at date: Date, rests: [MotionRest]) {
+        if let rest = WakeEvidence.rest(after: bedtime, in: rests) {
+            finish(bedtime: bedtime, rest: rest)
+            return
+        }
+        let wake = min(tracking.wakeProbe ?? date, date)
+        let late = tracking.wakeProbe == nil && SessionRecovery.isLate(
+            date,
+            after: bedtime,
+            sessions: sessions,
+            goalHours: prefs.goalHours
+        )
+        if isMorning(wake, after: bedtime), !late {
+            finish(bedtime: bedtime, wake: wake, source: .pickup, basis: .marked)
+            return
+        }
+        let recovery = late
+            ? SessionRecovery.estimate(
                 bedtime: bedtime,
                 now: date,
                 sessions: sessions,
                 goalHours: prefs.goalHours
-            ) {
-            case .closed(let recovered):
-                finish(bedtime: bedtime, wake: recovered, source: .pickup)
-            case .discarded:
-                // A press left running for days was a mistake, not a sleep:
-                // nothing is invented for it.
-                tracking.bedtime = nil
-                tracking.wakeProbe = nil
-                tracking.awake = []
-                saveTracking()
-            case .none:
-                // The sleep is still running, so the phone being on now is a
-                // waking inside it rather than the pickup that ends it.
-                if wake.timeIntervalSince(bedtime) >= 30 * 60 { noteAwake(wake) }
-            }
+            )
+            : SessionRecovery.resolve(
+                bedtime: bedtime,
+                now: date,
+                sessions: sessions,
+                goalHours: prefs.goalHours
+            )
+        switch recovery {
+        case .closed(let usual):
+            finish(bedtime: bedtime, wake: usual, source: .pickup, basis: .estimate)
+        case .discarded:
+            // A press left running for days was a mistake, not a sleep:
+            // nothing is invented for it.
+            discardRunning()
+        case .none:
+            // The sleep is still running, so the phone being on now is a
+            // waking inside it rather than the pickup that ends it.
+            if wake.timeIntervalSince(bedtime) >= 30 * 60 { noteAwake(wake) }
+        }
+    }
+
+    /// The gap between two times the app was in use. This only stands in for
+    /// motion history: the app being closed says little about when anyone slept.
+    private func closeGap(from last: Date, at date: Date, rests: [MotionRest]) {
+        let seen = rests.contains { rest in
+            rest.end > last && rest.start < date && !stillAsleep(rest, at: date)
+                && SessionRules.session(from: rest)?.kind == .night
+        }
+        if seen {
+            // Motion has the night itself. The wakings stay until it is filed.
+            tracking.lastActive = date
+            tracking.wakeProbe = nil
+            saveTracking()
             return
         }
 
-        guard let last = tracking.lastActive else { return }
         let wake = min(tracking.wakeProbe ?? date, date)
-        guard let session = gapSession(from: last, to: wake) else {
+        if tracking.wakeProbe == nil,
+           SessionRecovery.isLate(date, after: last, sessions: sessions, goalHours: prefs.goalHours) {
+            // Opened long after the morning. The usual wake is a fair reading of
+            // it once there is one; before that Now offers a window to accept.
+            guard
+                Stats.typicalBedtime(sessions) != nil,
+                case .closed(let usual) = SessionRecovery.estimate(
+                    bedtime: last,
+                    now: date,
+                    sessions: sessions,
+                    goalHours: prefs.goalHours
+                ),
+                var night = gapSession(from: last, to: usual)
+            else { return }
+            night.basis = .estimate
+            closeGap(with: night, at: date)
+            return
+        }
+
+        guard let night = gapSession(from: last, to: wake) else {
             if SessionRules.nightInProgress(from: last, to: wake) {
                 // Opened in the small hours: the night is still in progress, so
                 // it keeps the onset the phone went down at and the waking is
@@ -372,12 +536,23 @@ final class Store: ObservableObject {
             }
             return
         }
+        closeGap(with: night, at: date)
+    }
+
+    private func closeGap(with night: SleepSession, at date: Date) {
+        let marks = tracking.awake
         tracking.lastActive = date
         tracking.wakeProbe = nil
-        let marks = tracking.awake
         tracking.awake = []
         saveTracking()
-        insert(PhoneUse.applying(marks, to: session))
+        insert(PhoneUse.applying(marks, to: night))
+    }
+
+    /// A night the phone has not finished: opened at 03:00, the stillness so
+    /// far is not a short night, it is the first half of one.
+    private func stillAsleep(_ rest: MotionRest, at date: Date) -> Bool {
+        guard !rest.closed, !WakeWindow.isMorning(date, sessions: sessions) else { return false }
+        return SessionRules.session(from: rest)?.kind == .night
     }
 
     /// Records that the phone was in use inside a sleep. Only a sleep that is
@@ -390,7 +565,7 @@ final class Store: ObservableObject {
             SessionRules.nightInProgress(from: $0, to: date)
         } ?? false
         guard running || underway else { return }
-        guard date.timeIntervalSinceNow <= 60 else { return }
+        guard date.timeIntervalSince(clock()) <= 60 else { return }
         // Marks are about the sleep that is open now, so older ones go.
         tracking.awake.removeAll { $0.at < date.addingTimeInterval(-16 * 3600) }
         guard !tracking.awake.contains(where: { abs($0.at.timeIntervalSince(date)) < 5 * 60 }) else {
@@ -402,13 +577,43 @@ final class Store: ObservableObject {
 
     /// Writes the session a running bedtime ended at and clears the live one.
     /// The wakings the phone saw inside it become awake time in the record.
-    private func finish(bedtime: Date, wake: Date, source: SleepSource) {
+    private func finish(bedtime: Date, wake: Date, source: SleepSource, basis: SleepBasis?) {
         let marks = tracking.awake
+        discardRunning()
+        insert(
+            PhoneUse.applying(
+                marks,
+                to: SleepSession(bedtime: bedtime, wake: wake, source: source, basis: basis)
+            )
+        )
+    }
+
+    /// The same, from the rest motion saw after the button was pressed. The
+    /// bedtime stays the one that was pressed, and a long stretch on the phone
+    /// before it went still was not sleep.
+    private func finish(bedtime: Date, rest: MotionRest) {
+        let marks = tracking.awake
+        discardRunning()
+        var stages = rest.awake.map { Stage(kind: .awake, start: $0.start, end: $0.end) }
+        if rest.start.timeIntervalSince(bedtime) >= 30 * 60 {
+            stages.append(Stage(kind: .awake, start: bedtime, end: rest.start))
+        }
+        let session = SleepSession(
+            bedtime: bedtime,
+            wake: rest.end,
+            source: .pickup,
+            stages: stages,
+            basis: .marked
+        )
+        insert(PhoneUse.applying(marks, to: session))
+    }
+
+    /// Clears the live session without recording anything for it.
+    private func discardRunning() {
         tracking.bedtime = nil
         tracking.wakeProbe = nil
         tracking.awake = []
         saveTracking()
-        insert(PhoneUse.applying(marks, to: SleepSession(bedtime: bedtime, wake: wake, source: source)))
     }
 
     /// A night only ends on a pickup far enough from bedtime to be morning.
@@ -467,7 +672,7 @@ final class Store: ObservableObject {
     @discardableResult
     func save(_ draft: NightDraft, replacingOverlap: Bool = false) -> SaveOutcome {
         load()
-        if let issue = draft.validate(in: sessions) {
+        if let issue = draft.validate(in: sessions, now: clock()) {
             if issue != .overlapsExisting { return .invalid(issue) }
             guard replacingOverlap else { return .conflict(day: draft.day) }
         }
@@ -484,7 +689,11 @@ final class Store: ObservableObject {
             let corrected = existing.bedtime != entry.bedtime
                 || existing.wake != entry.wake
                 || abs(existing.asleep - entry.asleep) >= 60
-            if corrected { entry.source = .manual }
+            if corrected {
+                entry.source = .manual
+            } else {
+                entry.basis = existing.basis
+            }
         }
 
         let overlapping = sessions.filter { $0.id != entry.id && SessionRules.overlaps($0, entry) }
@@ -537,7 +746,7 @@ final class Store: ObservableObject {
     /// Wake days in the last `back` days with no night on them, newest first.
     /// A day that has only naps still counts as missing a night.
     func missingDays(back: Int = 30, calendar: Calendar = .current) -> [Date] {
-        let today = calendar.startOfDay(for: Date())
+        let today = calendar.startOfDay(for: clock())
         let covered = Set(
             sessions
                 .filter { $0.kind == .night }
@@ -650,8 +859,20 @@ final class Store: ObservableObject {
             }
             return
         }
-        lastMotion = nil
-        await importMotion()
+        await reread()
+    }
+
+    /// The announcement for a night recorded while the app was closed.
+    func setMorningSummary(_ enabled: Bool) async {
+        prefs.morningSummary = enabled
+        write(prefs, "prefs.json")
+        guard enabled else { return }
+        guard await notifier.request() else {
+            // A switch must not stay on for something the phone has refused.
+            prefs.morningSummary = false
+            write(prefs, "prefs.json")
+            return
+        }
     }
 
 #if HEALTHKIT
@@ -679,36 +900,71 @@ final class Store: ObservableObject {
     }
 #endif
 
+    /// Turning detection on asks the phone for access, then reads the week it
+    /// already remembers. A refusal is kept as a refusal, not as a preference:
+    /// if access is granted later in the phone's settings, detection starts.
     func setMotionRead(_ enabled: Bool) async {
+        load()
         prefs.motionRead = enabled
         write(prefs, "prefs.json")
-        guard enabled else { return }
-        guard await ensureMotion() else {
-            // A switch must not stay on for a sensor the phone has refused.
-            reflect(motionRead: false)
-            return
-        }
-        lastMotion = nil
-        await importMotion()
+        guard enabled, await ensureMotion() else { return }
+        await refresh()
     }
 
     // MARK: - Inserting
 
-    /// A detected or marked session. When it is another view of a session that
-    /// already exists — motion and a probe often see the same rest — the two
-    /// are merged; otherwise it sits beside the day's other sessions.
+    /// A detected or marked session, written straight away.
     private func insert(_ session: SleepSession) {
-        let existing = SessionRules.matching(session, in: sessions)
-        let merged = existing.map { SleepMerge.adopting($0, session) } ?? session
-
-        if let existing, let index = sessions.firstIndex(where: { $0.id == existing.id }) {
-            sessions[index] = merged
-        } else {
-            sessions.append(merged)
-        }
+        guard let filed = absorb(session) else { return }
         saveSessions()
+        mirror(filed)
+    }
 
-        writeToHealth(merged)
+    /// A session that changed, and whether the log had it before.
+    private struct Filed {
+        var session: SleepSession
+        var isNew: Bool
+    }
+
+    /// Files a session among the others without saving. When it is another view
+    /// of one that is already there — motion and a probe often see the same
+    /// rest — the two become one, which keeps its identity. Shorter detections
+    /// lying inside the result were pieces of it, so they go: a night must not
+    /// be counted beside its own first half. Returns nothing if nothing changed.
+    private func absorb(_ session: SleepSession) -> Filed? {
+        let covering = SessionRules.covering(session, in: sessions)
+        let typed = covering.filter { $0.source == .manual && $0.reviewed }
+        guard let existing = SessionRules.matching(session, in: typed.isEmpty ? covering : typed) else {
+            sessions.append(session)
+            return Filed(session: session, isNew: true)
+        }
+
+        var merged = SleepMerge.adopting(existing, session)
+        let pieces = covering.filter { piece in
+            piece.id != existing.id && piece.source == .pickup
+                && SessionRules.overlap(piece, merged) >= piece.window * 0.5
+        }
+        if merged.source != .manual, merged.note.isEmpty {
+            merged.note = pieces.first { !$0.note.isEmpty }?.note ?? ""
+        }
+        guard merged != existing || !pieces.isEmpty else { return nil }
+
+        for piece in pieces { syncDeleted(piece.id, source: piece.source) }
+        let gone = Set(pieces.map(\.id))
+        sessions.removeAll { gone.contains($0.id) }
+        if let index = sessions.firstIndex(where: { $0.id == existing.id }) {
+            sessions[index] = merged
+        }
+        return Filed(session: merged, isNew: false)
+    }
+
+    /// Keeps the copy in Health the same as the one just filed.
+    private func mirror(_ filed: Filed) {
+        if filed.isNew {
+            writeToHealth(filed.session)
+        } else {
+            syncEdited(filed.session)
+        }
     }
 
     /// Health mirrors only the sessions this app recorded; another device's
@@ -776,7 +1032,7 @@ final class Store: ObservableObject {
 
     private func importHealth() async {
         guard !importing else { return }
-        if let lastImport, Date().timeIntervalSince(lastImport) < 600 { return }
+        if let lastImport, clock().timeIntervalSince(lastImport) < 600 { return }
         guard await ensureAccess() else {
             // Keep the switch honest in this launch, not only the next one.
             syncSensorState()
@@ -785,7 +1041,7 @@ final class Store: ObservableObject {
         importing = true
         defer { importing = false }
 
-        let start = Calendar.current.date(byAdding: .day, value: -120, to: Date()) ?? Date()
+        let start = Calendar.current.date(byAdding: .day, value: -120, to: clock()) ?? clock()
         guard let fetched = try? await client.sessions(since: start) else { return }
 
         for item in fetched {
@@ -797,16 +1053,9 @@ final class Store: ObservableObject {
                 stages: item.stages
             )
             guard !isIgnored(session) else { continue }
-            if let existing = SessionRules.matching(session, in: sessions),
-               let index = sessions.firstIndex(where: { $0.id == existing.id }) {
-                // The row keeps the identity its Health samples were written
-                // under, or the next edit would orphan them.
-                sessions[index] = SleepMerge.adopting(existing, session)
-            } else {
-                sessions.append(session)
-            }
+            _ = absorb(session)
         }
-        lastImport = Date()
+        lastImport = clock()
         saveSessions()
     }
 #endif
@@ -825,60 +1074,78 @@ final class Store: ObservableObject {
         return granted
     }
 
-    /// Backfills the last seven days of phone-at-rest windows, which is all the
-    /// history iOS keeps. Silent: nothing detected here is written to Health.
-    private func importMotion() async {
-        // With motion reading off the phone records nothing itself, so no
-        // import and no nap question can come from it.
-        guard prefs.motionRead else { return }
-        guard !importingMotion else { return }
-        if let lastMotion, Date().timeIntervalSince(lastMotion) < 600 { return }
-        guard motion != .denied, motion != .unavailable else { return }
-        if motion == .unknown {
-            guard await ensureMotion() else {
-                // Keep the switch honest in this launch, not only the next one.
-                syncSensorState()
-                return
-            }
-        }
-
-        importingMotion = true
-        defer { importingMotion = false }
-        lastMotion = Date()
-
-        let since = Date().addingTimeInterval(-7 * 24 * 3600)
-        guard let rests = try? await motions.rests(from: since, to: Date()) else { return }
-
-        var changed = false
-        var naps: [SleepSession] = []
-        for rest in rests {
-            guard !overlapsLive(rest), let session = motionSession(rest), !isIgnored(session) else {
-                continue
-            }
-            // A still phone by day is a guess, not a record. It waits for an
-            // answer instead of filling the log, so a day of short checks asks
-            // one question at most.
-            if session.kind == .nap {
-                naps.append(session)
-                continue
-            }
-            if let existing = SessionRules.matching(session, in: sessions),
-               let index = sessions.firstIndex(where: { $0.id == existing.id }) {
-                let merged = SleepMerge.adopting(sessions[index], session)
-                guard merged != sessions[index] else { continue }
-                sessions[index] = merged
-            } else {
-                sessions.append(session)
-            }
-            changed = true
-        }
-        if changed { saveSessions() }
-        offerNap(from: naps, now: Date())
+    /// The rests in the seven days of history iOS keeps, or nothing when it
+    /// cannot be read. This never asks for access: a permission prompt belongs
+    /// to a button that says what it is for, not to a launch.
+    private func readMotion() async -> [MotionRest]? {
+        guard prefs.motionRead else { return nil }
+        motion = motions.state
+        guard motion == .granted else { return nil }
+        let end = now
+        let rests = try? await motions.rests(
+            from: end.addingTimeInterval(-7 * 24 * 3600),
+            to: end,
+            usualBed: Stats.typicalBedtime(sessions)
+        )
+        // A rest the history only has the end of would be a night cut short.
+        return rests?.filter { !$0.clipped }
     }
 
-    /// Offers the longest daytime rest of the last day or so as a nap, at most
-    /// once per day. The offer is not a session: nothing reaches the log,
-    /// totals, trends or Health until it is accepted.
+    /// Reads the history again after a setting changed what is wanted from it.
+    private func reread() async {
+        now = clock()
+        guard let rests = await readMotion() else { return }
+        record(rests, at: now)
+    }
+
+    /// Files what motion saw. Nights are recorded; a daytime rest is a question,
+    /// so a day of short checks asks one thing at most and fills nothing in.
+    private func record(_ rests: [MotionRest], at date: Date) {
+        var filed: [Filed] = []
+        var questions: [SleepSession] = []
+        for rest in rests.sorted(by: { $0.start < $1.start }) {
+            guard !overlapsLive(rest), !stillAsleep(rest, at: date) else { continue }
+            guard let (session, certain) = reading(rest), !isIgnored(session) else { continue }
+            guard certain else {
+                questions.append(session)
+                continue
+            }
+            if let change = absorb(PhoneUse.applying(tracking.awake, to: session)) {
+                filed.append(change)
+            }
+            if tracking.awake.contains(where: { $0.at < session.wake }) {
+                tracking.awake.removeAll { $0.at < session.wake }
+                saveTracking()
+            }
+        }
+        if !filed.isEmpty {
+            saveSessions()
+            for change in filed { mirror(change) }
+        }
+        offerNap(from: questions, now: date)
+    }
+
+    /// What a rest was, and whether the phone alone is enough to say so.
+    private func reading(_ rest: MotionRest) -> (session: SleepSession, certain: Bool)? {
+        if let session = SessionRules.session(from: rest) {
+            return (session, session.kind == .night)
+        }
+        guard let session = SessionRules.daySleep(from: rest), !hasNight(on: session.day) else {
+            // Somebody who slept last night did not also sleep through the
+            // working day: that is a phone on a desk.
+            return nil
+        }
+        return (session, SessionRules.isHabitual(session, in: sessions))
+    }
+
+    /// Whether a day already has a night long enough to have been its sleep.
+    private func hasNight(on day: Date) -> Bool {
+        sessions.contains { $0.kind == .night && $0.day == day && $0.asleep >= SessionRules.mainSleep }
+    }
+
+    /// Asks about the longest daytime rest of the last day or so, at most once
+    /// per day. The offer is not a session: nothing reaches the log, totals,
+    /// trends or Health until it is accepted.
     private func offerNap(from naps: [SleepSession], now: Date) {
         guard prefs.napDetection else { return }
         let recent = naps.filter {
@@ -898,9 +1165,17 @@ final class Store: ObservableObject {
             best = nap
         }
 
-        // A day already asked about keeps its answer: accepting, refusing or
-        // ignoring the question must not bring a second one for the same day.
-        if let current = tracking.napOffer, current.day >= best.day { return }
+        if let current = tracking.napOffer, current.day >= best.day {
+            // A day already asked about keeps its answer: accepting, refusing
+            // or ignoring the question must not bring a second one. While it is
+            // still open, the same rest may turn out to have gone on longer.
+            guard
+                !current.settled,
+                current.day == best.day,
+                SessionRules.overlaps(current.session, best),
+                best.window > current.window
+            else { return }
+        }
 
         tracking.napOffer = NapOffer(bedtime: best.bedtime, wake: best.wake, settled: false)
         saveTracking()
@@ -921,15 +1196,6 @@ final class Store: ObservableObject {
         return rest.end > bedtime
     }
 
-    /// A still phone is a night when it went down in the evening and came back
-    /// in the morning, and a nap when the stillness is short and daytime.
-    /// Anything else is a coffee break, not a session.
-    private func motionSession(_ rest: MotionRest) -> SleepSession? {
-        guard let session = SessionRules.session(from: rest) else { return nil }
-        if session.kind == .nap, !prefs.napDetection { return nil }
-        return session
-    }
-
     // MARK: - Deletions, undo, and refused sensors
 
     /// Whether an automatically detected record of this window is one the user
@@ -939,7 +1205,7 @@ final class Store: ObservableObject {
         // Only the deletion list, never the sessions: this is asked inside an
         // import loop that has appended sessions it has not saved yet.
         if !deletionsLoaded { loadDeletions() }
-        let now = Date()
+        let now = clock()
         return deletedWindows.contains { $0.expires > now && covers($0, candidate) }
     }
 
@@ -956,9 +1222,13 @@ final class Store: ObservableObject {
         if !deletionsLoaded { loadDeletions() }
         deletedWindows.removeAll { covers($0, session) }
         deletedWindows.append(
-            DeletedWindow(bedtime: session.bedtime, wake: session.wake)
+            DeletedWindow(
+                bedtime: session.bedtime,
+                wake: session.wake,
+                expires: clock().addingTimeInterval(DeletedWindow.lifetime)
+            )
         )
-        deletedWindows.removeAll { $0.expires <= Date() }
+        deletedWindows.removeAll { $0.expires <= clock() }
         write(deletedWindows, "deleted.json")
     }
 
@@ -996,7 +1266,7 @@ final class Store: ObservableObject {
         undoLabel = nil
     }
 
-    /// A stored preference must not claim tracking the phone will never do.
+    /// What the phone allows right now.
     private func syncSensorState() {
 #if HEALTHKIT
         if prefs.healthRead, health == .denied || health == .unavailable {
@@ -1005,15 +1275,9 @@ final class Store: ObservableObject {
             write(prefs, "prefs.json")
         }
 #endif
-        if prefs.motionRead, motion == .denied || motion == .unavailable {
-            prefs.motionRead = false
-            write(prefs, "prefs.json")
-        }
-    }
-
-    private func reflect(motionRead: Bool) {
-        prefs.motionRead = motionRead
-        write(prefs, "prefs.json")
+        // Motion access can come back while the app is closed, so what the
+        // phone allows is read each time and never written over the preference.
+        motion = motions.state
     }
 
 #if HEALTHKIT

@@ -110,6 +110,13 @@ enum Stats {
         return medianDate(Array(nights.prefix(sample)).map(\.wake))
     }
 
+    /// The usual bedtime, once there are enough nights to have one.
+    static func typicalBedtime(_ sessions: [SleepSession], sample: Int = 14) -> Date? {
+        let nights = sessions.filter { $0.kind == .night }
+        guard nights.count >= 3 else { return nil }
+        return medianDate(Array(nights.prefix(sample)).map(\.bedtime))
+    }
+
     static func nightSessions(_ sessions: [SleepSession]) -> [SleepSession] {
         sessions.filter { $0.kind == .night }
     }
@@ -241,6 +248,101 @@ enum Stats {
     }
 }
 
+/// The clock axis the Trends timeline is drawn on: 18:00 at the top, running to
+/// noon, or right round to 18:00 when something was slept in the afternoon. A
+/// nap at 14:00 has to be drawn at 14:00, not pushed up against the edge.
+struct TimelineScale: Equatable, Sendable {
+    static let anchor: Double = 18
+
+    let hours: Double
+
+    init(_ sessions: [SleepSession]) {
+        let latest = sessions.map { Self.start($0) + $0.window / 3600 }.max() ?? 0
+        hours = latest > 18 ? 24 : 18
+    }
+
+    private static func start(_ session: SleepSession) -> Double {
+        Stats.minuteOfNight(session.bedtime) / 60
+    }
+
+    /// Where a session sits, in hours from the top.
+    func span(_ session: SleepSession) -> (from: Double, to: Double) {
+        let from = min(Self.start(session), hours)
+        return (from, min(hours, from + session.window / 3600))
+    }
+
+    /// The hour on the clock this far down the axis.
+    static func clock(_ offset: Double) -> Int {
+        Int((anchor + offset).truncatingRemainder(dividingBy: 24))
+    }
+}
+
+/// How the app came by a session, in words. A time that was measured and one
+/// that was guessed must not look the same.
+enum Provenance {
+    static func explain(_ session: SleepSession) -> String {
+        let bed = Fmt.clock(session.bedtime)
+        let wake = Fmt.clock(session.wake)
+        switch session.source {
+        case .health:
+            return "From Apple Health."
+        case .manual:
+            return "Entered by you."
+        case .pickup:
+            switch session.basis {
+            case .motion:
+                return "Your phone lay still from \(bed) and was picked up at \(wake)."
+            case .marked:
+                return "You pressed Going to sleep at \(bed), and your phone was picked up at \(wake)."
+            case .estimate:
+                return "Nothing showed when you got up, so the wake is your usual time."
+            case .use, nil:
+                return "Worked out from when you used this app, so the times may be off."
+            }
+        }
+    }
+
+    /// The same in a word or two, for a row.
+    static func short(_ session: SleepSession) -> String {
+        switch session.source {
+        case .health: return "Apple Health"
+        case .manual: return "Entered by you"
+        case .pickup: return session.basis == .estimate ? "Estimated" : "Detected"
+        }
+    }
+
+    /// The second line of a row: kind, origin, and what else is worth knowing.
+    static func detail(_ session: SleepSession) -> String {
+        var parts = [session.kind.title, short(session)]
+        if session.awake >= 10 * 60 { parts.append("\(Fmt.duration(session.awake)) awake") }
+        if !session.note.isEmpty { parts.append("Note") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "12 nights and 1 nap", leaving out what there is none of.
+    static func count(_ sessions: [SleepSession]) -> String {
+        let nights = Stats.nightSessions(sessions).count
+        let naps = Stats.napSessions(sessions).count
+        var parts: [String] = []
+        if nights > 0 || naps == 0 { parts.append("\(nights) night\(nights == 1 ? "" : "s")") }
+        if naps > 0 { parts.append("\(naps) nap\(naps == 1 ? "" : "s")") }
+        return parts.joined(separator: " and ")
+    }
+
+    /// The whole row as one sentence for a screen reader.
+    static func spoken(_ session: SleepSession) -> String {
+        var parts = [
+            session.kind.title,
+            Fmt.span(session.bedtime, session.wake),
+            "\(Fmt.duration(session.asleep)) asleep"
+        ]
+        if session.awake >= 10 * 60 { parts.append("\(Fmt.duration(session.awake)) awake") }
+        parts.append(short(session))
+        if !session.note.isEmpty { parts.append("has a note") }
+        return parts.joined(separator: ", ")
+    }
+}
+
 /// What the stage samples say about the shape of one night.
 struct NightShape {
     /// Time from bed to the first sleep stage.
@@ -287,6 +389,8 @@ struct Insight: Identifiable, Hashable {
     let symbol: String
     let value: String
     let label: String
+    /// The finding as a sentence, which is what the screen shows.
+    let text: String
 }
 
 enum Insights {
@@ -294,7 +398,7 @@ enum Insights {
         let recent = Array(Stats.nightSessions(sessions).prefix(30))
         var result: [Insight] = []
 
-        let lateCutoff = 1 * 60.0  // 01:00
+        let lateCutoff = 7 * 60.0  // 01:00, counted from 18:00
         let late = recent.filter { Stats.minuteOfNight($0.bedtime) > lateCutoff }
         let earlier = recent.filter { Stats.minuteOfNight($0.bedtime) <= lateCutoff }
         if late.count >= 4, earlier.count >= 4 {
@@ -305,7 +409,8 @@ enum Insights {
                         id: "late",
                         symbol: "clock.badge.exclamationmark.fill",
                         value: Fmt.signedHours(delta),
-                        label: "after 01:00"
+                        label: "after 01:00",
+                        text: "You sleep \(Fmt.duration(abs(delta) * 3600)) \(delta < 0 ? "less" : "more") when you go to bed after 1 in the morning."
                     )
                 )
             }
@@ -328,7 +433,8 @@ enum Insights {
                         id: "weekend",
                         symbol: "calendar",
                         value: Fmt.signedHours(delta),
-                        label: "on weekends"
+                        label: "on weekends",
+                        text: "You sleep \(Fmt.duration(abs(delta) * 3600)) \(delta < 0 ? "less" : "more") at weekends than on weekdays."
                     )
                 )
             }
@@ -341,7 +447,8 @@ enum Insights {
                     id: "debt",
                     symbol: "arrow.down.circle.fill",
                     value: Fmt.hours(debt),
-                    label: "hours owed"
+                    label: "hours owed",
+                    text: "The short days of this week add up to \(Fmt.duration(debt)) under your goal."
                 )
             )
         }
@@ -354,7 +461,8 @@ enum Insights {
                     id: "best",
                     symbol: "sparkles",
                     value: Fmt.compact(best.asleep),
-                    label: best.day.formatted(.dateTime.weekday(.abbreviated))
+                    label: best.day.formatted(.dateTime.weekday(.abbreviated)),
+                    text: "Your longest day of sleep this month was \(Fmt.duration(best.asleep)), on \(best.day.formatted(.dateTime.weekday(.wide).day().month(.wide)))."
                 )
             )
         }
@@ -368,7 +476,8 @@ enum Insights {
                         id: "naps",
                         symbol: "sun.horizon.fill",
                         value: Fmt.duration(daily),
-                        label: "naps a day"
+                        label: "naps a day",
+                        text: "Naps added \(Fmt.duration(daily)) a day this week."
                     )
                 )
             }
@@ -384,7 +493,8 @@ enum Insights {
                         id: "drift",
                         symbol: shift > 0 ? "arrow.right.circle.fill" : "arrow.left.circle.fill",
                         value: Fmt.signedHours(shift / 60),
-                        label: shift > 0 ? "later" : "earlier"
+                        label: shift > 0 ? "later" : "earlier",
+                        text: "Your last three bedtimes were \(Fmt.duration(abs(shift) * 60)) \(shift > 0 ? "later" : "earlier") than a week ago."
                     )
                 )
             }

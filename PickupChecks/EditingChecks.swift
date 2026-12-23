@@ -148,6 +148,80 @@ final class EditingChecks: XCTestCase {
 
     // MARK: - Another day
 
+    /// A clock has no date on it. Going to bed after midnight instead of before
+    /// it is a shorter night, never a thirty hour one.
+    func testAClockTimeLandsOnTheRightSideOfMidnight() {
+        var draft = NightDraft(bedtime: at(-1, 23), wake: at(0, 7))
+        draft.setBedClock(at(-1, 0, 30))
+        XCTAssertEqual(draft.bedtime, at(0, 0, 30))
+        XCTAssertEqual(draft.asleep, 6.5 * 3600, accuracy: 1)
+
+        draft.setBedClock(at(0, 22))
+        XCTAssertEqual(draft.bedtime, at(-1, 22))
+
+        draft.setWakeClock(at(0, 21))
+        XCTAssertEqual(draft.wake, at(0, 21))
+        XCTAssertEqual(draft.bedtime, at(-1, 22))
+        draft.setWakeClock(at(0, 23))
+        XCTAssertEqual(draft.bedtime, at(0, 22), "the bedtime was left a day behind")
+        XCTAssertEqual(draft.kind, .nap)
+    }
+
+    /// The kind follows the times, so shortening a night never ends in an error
+    /// about a switch.
+    func testTheKindFollowsTheTimesInTheEditor() {
+        var draft = NightDraft.nap(for: at(-1, 0), now: at(0, 12))
+        XCTAssertEqual(draft.kind, .nap)
+        draft.setBedClock(at(-1, 9))
+        XCTAssertEqual(draft.kind, .night)
+        XCTAssertNil(draft.validate(in: [], now: at(0, 12)))
+        draft.setBedClock(at(-1, 13))
+        XCTAssertEqual(draft.kind, .nap)
+        XCTAssertNil(draft.validate(in: [], now: at(0, 12)))
+    }
+
+    func testAnAfternoonNapIsDrawnInTheAfternoon() {
+        let night = SleepSession(bedtime: at(-1, 23), wake: at(0, 7), source: .manual)
+        let nap = SleepSession(bedtime: at(0, 14), wake: at(0, 15), source: .manual)
+
+        XCTAssertEqual(TimelineScale([night]).hours, 18)
+        let scale = TimelineScale([night, nap])
+        XCTAssertEqual(scale.hours, 24)
+        XCTAssertEqual(scale.span(nap).from, 20, accuracy: 0.001)
+        XCTAssertEqual(scale.span(nap).to, 21, accuracy: 0.001)
+        XCTAssertEqual(TimelineScale.clock(20), 14)
+        XCTAssertEqual(scale.span(night).from, 5, accuracy: 0.001)
+    }
+
+    /// Late means after one in the morning, on an axis that starts at 18:00.
+    func testLateNightsAreComparedWithEarlierOnes() {
+        let sessions = (1...10).map { offset in
+            offset % 2 == 0
+                ? SleepSession(bedtime: at(-offset, 2), wake: at(-offset, 7), source: .manual)
+                : SleepSession(bedtime: at(-offset - 1, 23), wake: at(-offset, 7), source: .manual)
+        }
+        let late = Insights.build(sessions, goalHours: 8, now: at(0, 12)).first { $0.id == "late" }
+        XCTAssertEqual(late?.value, "−3.0h")
+        XCTAssertEqual(late?.text, "You sleep 3h 00m less when you go to bed after 1 in the morning.")
+    }
+
+    /// A guess has to read as one, and a measured time as measured.
+    func testARowSaysHowItKnows() {
+        var night = SleepSession(bedtime: at(-1, 23), wake: at(0, 7), source: .pickup, basis: .motion)
+        XCTAssertEqual(Provenance.detail(night), "Night · Detected")
+        XCTAssertTrue(Provenance.explain(night).contains("lay still"))
+        night.basis = .estimate
+        XCTAssertEqual(Provenance.detail(night), "Night · Estimated")
+        XCTAssertTrue(Provenance.explain(night).contains("usual time"))
+        night.source = .manual
+        night.note = "Flight"
+        XCTAssertEqual(Provenance.detail(night), "Night · Entered by you · Note")
+        let nap = SleepSession(bedtime: at(0, 14), wake: at(0, 15), source: .manual)
+        XCTAssertEqual(Provenance.count([night, nap]), "1 night and 1 nap")
+        XCTAssertEqual(Provenance.count([nap]), "1 nap")
+        XCTAssertEqual(Provenance.count([]), "0 nights")
+    }
+
     func testShiftDayKeepsTheClockTimes() {
         var session = draft(bed: at(0, 23), wake: at(1, 7))
         session.shiftDay(to: at(4, 12))

@@ -90,7 +90,7 @@ enum SessionRules {
         let ended = calendar.component(.hour, from: end)
         guard started >= nightStartHour || started <= 5 else { return nil }
         guard ended >= earliestWakeHour, ended <= 15 else { return nil }
-        return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .night)
+        return SleepSession(bedtime: start, wake: end, source: .pickup, kind: .night, basis: .use)
     }
 
     /// A nap starts and ends on the same day, away from the night.
@@ -157,8 +157,53 @@ enum SessionRules {
         } else {
             found = nil
         }
-        guard let session = found else { return nil }
+        guard var session = found else { return nil }
+        session.basis = .motion
         return withAwake(session, rest.awake)
+    }
+
+    /// A sleep long enough to be the day's main one, begun by day: after a
+    /// night shift, or a whole night missed. A phone left on a desk looks the
+    /// same, so this is only ever a question, until the person has a habit of
+    /// sleeping at that time.
+    static func daySleep(
+        from rest: MotionRest,
+        calendar: Calendar = .current
+    ) -> SleepSession? {
+        guard rest.duration >= daySleepFloor, rest.duration <= SessionRecovery.longest else { return nil }
+        let started = calendar.component(.hour, from: rest.start)
+        guard started >= 6, started < nightStartHour else { return nil }
+        let session = SleepSession(
+            bedtime: rest.start,
+            wake: rest.end,
+            source: .pickup,
+            kind: .night,
+            basis: .motion
+        )
+        return withAwake(session, rest.awake)
+    }
+
+    /// The shortest daytime stillness worth asking about as a main sleep.
+    static let daySleepFloor: TimeInterval = 5 * 3600
+    /// A night this long was the day's main sleep, so the day has had one.
+    static let mainSleep: TimeInterval = 4 * 3600
+    /// Recorded nights near this time of day that make it a habit.
+    static let habit = 3
+    /// How near they have to have started.
+    static let habitSpan: TimeInterval = 2.5 * 3600
+
+    /// Whether this person already sleeps at this time of day, going by the
+    /// last two weeks of nights. It is what turns a question into a record for
+    /// someone who works nights.
+    static func isHabitual(_ session: SleepSession, in sessions: [SleepSession]) -> Bool {
+        let nights = sessions
+            .filter { $0.kind == .night && $0.wake <= session.bedtime }
+            .prefix(14)
+        let near = nights.filter { night in
+            let apart = abs(Stats.minuteOfNight(night.bedtime) - Stats.minuteOfNight(session.bedtime))
+            return min(apart, 1440 - apart) * 60 <= habitSpan
+        }
+        return near.count >= habit
     }
 
     /// Puts the movement that did not end the rest inside it as awake time, so
@@ -290,6 +335,23 @@ enum SessionRecovery {
         calendar: Calendar = .current
     ) -> Recovery {
         guard now.timeIntervalSince(bedtime) > longest else { return .none }
+        return estimate(
+            bedtime: bedtime,
+            now: now,
+            sessions: sessions,
+            goalHours: goalHours,
+            calendar: calendar
+        )
+    }
+
+    /// Where a sleep that began here most likely ended, when nothing saw it end.
+    static func estimate(
+        bedtime: Date,
+        now: Date,
+        sessions: [SleepSession],
+        goalHours: Double,
+        calendar: Calendar = .current
+    ) -> Recovery {
         guard let wake = usualWake(
             after: bedtime,
             sessions: sessions,
@@ -302,8 +364,43 @@ enum SessionRecovery {
         return .closed(wake)
     }
 
-    /// The usual wake on the morning after the bedtime, or the goal's length
-    /// when there is nothing to learn from, as long as it has already happened.
+    /// Whether this moment is too late to be the wake itself. Someone who opens
+    /// the app at 14:00 did not sleep until 14:00: past the goal by this much,
+    /// and past the usual wake too, the opening says nothing about when they
+    /// got up.
+    static func isLate(
+        _ date: Date,
+        after bedtime: Date,
+        sessions: [SleepSession],
+        goalHours: Double,
+        calendar: Calendar = .current
+    ) -> Bool {
+        guard date.timeIntervalSince(bedtime) > goalHours * 3600 + late else { return false }
+        guard let usual = nextUsualWake(after: bedtime, sessions: sessions, calendar: calendar) else {
+            return true
+        }
+        return date.timeIntervalSince(usual) > late
+    }
+
+    static let late: TimeInterval = 3 * 3600
+
+    /// The first time the usual wake comes round after enough sleep to be one.
+    private static func nextUsualWake(
+        after bedtime: Date,
+        sessions: [SleepSession],
+        calendar: Calendar
+    ) -> Date? {
+        guard let typical = Stats.typicalWake(sessions) else { return nil }
+        let parts = calendar.dateComponents([.hour, .minute], from: typical)
+        return calendar.nextDate(
+            after: bedtime.addingTimeInterval(SessionKind.napCeiling),
+            matching: DateComponents(hour: parts.hour ?? 7, minute: parts.minute ?? 0),
+            matchingPolicy: .nextTime
+        )
+    }
+
+    /// The usual wake after the bedtime, or the goal's length when there is
+    /// nothing to learn from, as long as it has already happened.
     private static func usualWake(
         after bedtime: Date,
         sessions: [SleepSession],
@@ -311,19 +408,39 @@ enum SessionRecovery {
         now: Date,
         calendar: Calendar
     ) -> Date? {
-        if let morning = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: bedtime)),
-           let typical = Stats.typicalWake(sessions) {
-            let parts = calendar.dateComponents([.hour, .minute], from: typical)
-            if let wake = calendar.date(
-                bySettingHour: parts.hour ?? 7,
-                minute: parts.minute ?? 0,
-                second: 0,
-                of: morning
-            ), wake > bedtime, wake <= now {
-                return wake
-            }
+        if let wake = nextUsualWake(after: bedtime, sessions: sessions, calendar: calendar), wake <= now {
+            return wake
         }
         let goal = bedtime.addingTimeInterval(min(12, max(4, goalHours)) * 3600)
         return goal <= now ? goal : nil
+    }
+}
+
+/// What motion history says about a sleep somebody started with the button.
+enum WakeEvidence {
+    /// A phone is often still in use for a while after the button is pressed.
+    static let settle: TimeInterval = 3 * 3600
+
+    /// The rest this bedtime led to, once it is over. By day that is the first
+    /// one, since a desk later in the afternoon is not the nap; at night it is
+    /// the longest, since the first may be the phone waiting on the nightstand.
+    static func rest(
+        after bedtime: Date,
+        in rests: [MotionRest],
+        calendar: Calendar = .current
+    ) -> MotionRest? {
+        let candidates = rests
+            .filter { rest in
+                rest.start <= bedtime.addingTimeInterval(settle)
+                    && rest.end.timeIntervalSince(max(bedtime, rest.start)) >= SessionKind.napFloor
+            }
+            .sorted { $0.start < $1.start }
+        let hour = calendar.component(.hour, from: bedtime)
+        let byDay = hour >= 6 && hour < SessionRules.nightStartHour
+        let chosen = byDay
+            ? candidates.first
+            : candidates.max { $0.end.timeIntervalSince(max(bedtime, $0.start)) < $1.end.timeIntervalSince(max(bedtime, $1.start)) }
+        guard let chosen, chosen.closed else { return nil }
+        return chosen
     }
 }

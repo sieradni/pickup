@@ -1,0 +1,79 @@
+name: Preview
+
+# Builds and photographs a change before it reaches main. Nothing is published
+# and nothing is written to the repository.
+on:
+  push:
+    branches: ["preview/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Simulator
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')
+          test -n "$UDID" || { echo "no iPhone simulator available"; exit 1; }
+          echo "SIMULATOR=$UDID" >> "$GITHUB_ENV"
+
+      - name: Guards
+        run: |
+          python3 scripts/design.py
+          python3 scripts/plist.py
+
+      - name: Check
+        run: |
+          xcodebuild test -quiet \
+            -project Pickup.xcodeproj \
+            -scheme PickupChecks \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build both configurations
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          for CONFIG in Release ReleaseHealth; do
+            xcodebuild build -quiet \
+              -project Pickup.xcodeproj \
+              -scheme Pickup \
+              -configuration "$CONFIG" \
+              -destination 'generic/platform=iOS' \
+              CODE_SIGNING_ALLOWED=NO
+          done
+
+      - name: Tour
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild test -quiet \
+            -project Pickup.xcodeproj \
+            -scheme PickupTour \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -resultBundlePath Tour.xcresult \
+            CODE_SIGN_IDENTITY=-
+
+      - name: Collect pictures
+        if: ${{ !cancelled() }}
+        run: xcrun xcresulttool export attachments --path Tour.xcresult --output-path pictures
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: pictures

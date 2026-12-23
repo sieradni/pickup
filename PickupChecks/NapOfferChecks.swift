@@ -49,7 +49,7 @@ final class NapOfferChecks: XCTestCase {
 
         func request() async -> Bool { true }
 
-        func rests(from start: Date, to end: Date) async throws -> [MotionRest] { history }
+        func rests(from start: Date, to end: Date, usualBed: Date?) async throws -> [MotionRest] { history }
     }
 
     @MainActor

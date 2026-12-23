@@ -4,26 +4,18 @@ struct NightRef: Identifiable, Hashable {
     let id: UUID
 }
 
-/// Every round icon button in the app, always at least the minimum target.
-struct IconButton: View {
+/// The face of every round icon control, always at least the minimum target.
+/// Buttons and menus share it.
+struct IconFace: View {
     var symbol: String
-    /// What the button does. A glyph alone names nothing to VoiceOver.
-    var label: String
-    var diameter: CGFloat = Layout.minTarget
-    var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.pickupHeadline)
-                .foregroundStyle(Ink.dim)
-                .frame(width: diameter, height: diameter)
-                .background(Ink.surface.opacity(0.55), in: Circle())
-                .overlay(Circle().stroke(Ink.line, lineWidth: 1))
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        Image(systemName: symbol)
+            .font(.pickupHeadline)
+            .foregroundStyle(Ink.text)
+            .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget)
+            .background(Ink.surface, in: Circle())
+            .contentShape(Circle())
     }
 }
 
@@ -53,40 +45,193 @@ struct SleepRing: View {
     }
 }
 
+/// The title over a card. Every card on every screen is headed the same way.
+struct SectionTitle: View {
+    var text: String
+    var trailing: String? = nil
+
+    init(_ text: String, trailing: String? = nil) {
+        self.text = text
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text)
+                .font(.pickupHeadline)
+                .foregroundStyle(Ink.text)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let trailing {
+                Text(trailing)
+                    .font(.pickupFootnote)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.dim)
+            }
+        }
+    }
+}
+
+/// The two weights of button a card carries: one answer to lead with, and the
+/// others beside it.
+struct PillButton: View {
+    var title: String
+    var primary = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.pickupHeadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(primary ? Ink.onAccent : Ink.text)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: Layout.minTarget)
+                .background {
+                    if primary {
+                        Capsule().fill(Glow.sleep)
+                    } else {
+                        Capsule().fill(Ink.surface)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Buttons side by side, or stacked once the type is too large to share a line.
+struct ButtonPair<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 10) { content }
+        } else {
+            HStack(spacing: 10) { content }
+        }
+    }
+}
+
+/// Something the app needs an answer to: what it is, the times it is about, why
+/// it is asking, and the answers.
+struct AskCard<Actions: View>: View {
+    var symbol: String
+    var title: String
+    var times: String? = nil
+    var message: String
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label {
+                    Text(title).foregroundStyle(Ink.text)
+                } icon: {
+                    Image(systemName: symbol).foregroundStyle(Ink.accent)
+                }
+                .font(.pickupHeadline)
+                .accessibilityAddTraits(.isHeader)
+                if let times {
+                    Text(times)
+                        .font(.pickupLabel)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.text)
+                }
+                Text(message)
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            actions
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .card()
+    }
+}
+
+/// One session in a list, the same on Now and in the Log: when, what, how the
+/// app knows, and how long.
+struct SessionRow: View {
+    var session: SleepSession
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: session.kind.symbol)
+                    .font(.pickupFootnote)
+                    .foregroundStyle(session.kind == .nap ? SleepTint.nap : SleepTint.full)
+                    .frame(minWidth: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Fmt.span(session.bedtime, session.wake))
+                        .font(.pickupLabel)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.text)
+                    Text(Provenance.detail(session))
+                        .font(.pickupCaption)
+                        .foregroundStyle(Ink.faded)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 6)
+                Text(Fmt.duration(session.asleep))
+                    .font(.pickupLabel)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.text)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.pickupMicro)
+                    .foregroundStyle(Ink.faded)
+            }
+            .padding(.vertical, 6)
+            .frame(minHeight: Layout.minTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Provenance.spoken(session))
+        .accessibilityHint("Opens it to adjust")
+    }
+}
+
 /// One bar per day, height by sleep total, so a night and its naps are read as
-/// a single day rather than as separate nights.
+/// a single day. A day with nothing on it keeps its place as a gap.
 struct NightStrip: View {
     var days: [SleepDay]
     var goal: Double
+    var span: Int = 14
+    var now: Date = Date()
+
+    private struct Slot: Identifiable {
+        let date: Date
+        let day: SleepDay?
+        var id: Date { date }
+    }
+
+    private var slots: [Slot] {
+        let known = Dictionary(days.map { ($0.day, $0) }, uniquingKeysWith: { first, _ in first })
+        return Stats.days(span, now: now).map { Slot(date: $0, day: known[$0]) }
+    }
 
     var body: some View {
         GeometryReader { geo in
-            let ordered = Array(days.prefix(28).reversed())
-            let peak = max(goal, ordered.map(\.hours).max() ?? goal) * 1.02
-            let unit = geo.size.height / CGFloat(peak)
+            let peak = max(goal, days.map(\.hours).max() ?? goal) * 1.02
+            let unit = geo.size.height / CGFloat(max(peak, 1))
 
             HStack(alignment: .bottom, spacing: 5) {
-                ForEach(ordered) { day in
-                    Capsule()
-                        .fill(day.hours < goal - 1.5 ? Glow.dawn : Glow.sleep)
-                        .frame(height: max(4, CGFloat(day.hours) * unit))
+                ForEach(slots) { slot in
+                    bar(slot, unit: unit)
                         .frame(maxWidth: .infinity)
-                        .overlay(alignment: .bottom) {
-                            if day.naps.isEmpty {
-                                Color.clear
-                            } else {
-                                Circle()
-                                    .fill(Ink.text.opacity(0.55))
-                                    .frame(width: 3, height: 3)
-                                    .offset(y: -4)
-                            }
-                        }
                 }
             }
             .frame(height: geo.size.height, alignment: .bottom)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color.white.opacity(0.14))
+                    .fill(Color.white.opacity(0.22))
                     .frame(height: 1)
                     .offset(y: -CGFloat(goal) * unit)
             }
@@ -95,14 +240,26 @@ struct NightStrip: View {
         .accessibilityLabel(accessibilitySummary)
     }
 
-    private var accessibilitySummary: String {
-        let labels = days.suffix(14).map { day -> String in
-            let date = day.day.formatted(.dateTime.weekday(.abbreviated))
-            let hours = Fmt.duration(day.asleep)
-            let naps = day.naps.count
-            return day.naps.isEmpty ? "\(date) \(hours)" : "\(date) \(hours) with \(naps) nap\(naps == 1 ? "" : "s")"
+    @ViewBuilder
+    private func bar(_ slot: Slot, unit: CGFloat) -> some View {
+        if let day = slot.day {
+            Capsule()
+                .fill(day.hours < goal - 1.5 ? Glow.dawn : Glow.sleep)
+                .frame(height: max(4, CGFloat(day.hours) * unit))
+        } else {
+            Capsule()
+                .fill(Ink.faded.opacity(0.35))
+                .frame(height: 3)
         }
-        return labels.isEmpty ? "No sleep in the last 14 days" : "Last 14 days: " + labels.joined(separator: ", ")
+    }
+
+    private var accessibilitySummary: String {
+        let labels = slots.map { slot -> String in
+            let date = slot.date.formatted(.dateTime.weekday(.abbreviated).day())
+            guard let day = slot.day else { return "\(date) nothing" }
+            return "\(date) \(Fmt.duration(day.asleep))"
+        }
+        return "Last \(span) days: " + labels.joined(separator: ", ")
     }
 }
 
@@ -116,12 +273,30 @@ struct NightsTimeline: View {
     var now: Date = Date()
     var onSelect: ((SleepSession) -> Void)? = nil
 
-    private let anchor: Double = 18
-    private let hours: Double = 18
-    private let gutter: CGFloat = 30
+    /// Room for the hours down the side, which grow with the type.
+    @ScaledMetric(relativeTo: .caption2) private var gutter: CGFloat = 40
+
+    private var scale: TimelineScale { TimelineScale(sessions) }
 
     var body: some View {
         let days = Stats.days(span, now: now)
+        VStack(spacing: 6) {
+            chart(days)
+            HStack {
+                Text(days.first?.formatted(.dateTime.day().month(.abbreviated)) ?? "")
+                Spacer()
+                Text("Today")
+            }
+            .font(.pickupCaption)
+            .foregroundStyle(Ink.faded)
+            .padding(.leading, gutter)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sleep timeline, last \(span) days")
+        .accessibilityValue(accessibilitySummary)
+    }
+
+    private func chart(_ days: [Date]) -> some View {
         GeometryReader { geo in
             Canvas { context, size in
                 draw(&context, size: size, days: days)
@@ -140,20 +315,11 @@ struct NightsTimeline: View {
                     }
             )
         }
-        .frame(height: 208)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Sleep timeline, last \(span) days")
-        .accessibilityValue(accessibilitySummary)
+        .frame(height: 220)
     }
 
     private var accessibilitySummary: String {
-        let nights = sessions.filter { $0.kind == .night }.count
-        let naps = sessions.filter { $0.kind == .nap }.count
-        return "\(count(nights, "night")) and \(count(naps, "nap")). Goal \(Fmt.goal(goal))."
-    }
-
-    private func count(_ value: Int, _ noun: String) -> String {
-        "\(value) \(noun)\(value == 1 ? "" : "s")"
+        "\(Provenance.count(sessions)). Goal \(Fmt.goal(goal))."
     }
 
     private func entries(on day: Date) -> [SleepSession] {
@@ -168,39 +334,50 @@ struct NightsTimeline: View {
     private func session(on day: Date, at y: CGFloat, height: CGFloat) -> SleepSession? {
         let found = entries(on: day)
         guard !found.isEmpty else { return nil }
-        let tapped = Double(y / max(1, height)) * hours + anchor
+        let scale = scale
+        let tapped = Double(y / max(1, height)) * scale.hours
         return found.min { first, second in
-            distance(first, tapped) < distance(second, tapped)
+            distance(scale.span(first), tapped) < distance(scale.span(second), tapped)
         }
     }
 
-    private func distance(_ session: SleepSession, _ hour: Double) -> Double {
-        let start = Stats.minuteOfNight(session.bedtime) / 60
-        let end = start + session.window / 3600
-        if hour < start { return start - hour }
-        if hour > end { return hour - end }
+    private func distance(_ span: (from: Double, to: Double), _ hour: Double) -> Double {
+        if hour < span.from { return span.from - hour }
+        if hour > span.to { return hour - span.to }
         return 0
     }
 
+    /// An hour the way this phone writes one: "18" or "6 PM".
+    private func hourLabel(_ offset: Double) -> String {
+        let hour = TimelineScale.clock(offset)
+        guard let date = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: now) else {
+            return "\(hour)"
+        }
+        return date.formatted(.dateTime.hour())
+    }
+
     private func draw(_ context: inout GraphicsContext, size: CGSize, days: [Date]) {
+        let scale = scale
+        let hours = scale.hours
         let width = max(1, size.width - gutter)
         let slot = width / CGFloat(max(days.count, 1))
         let barWidth = max(2.5, min(9, slot * 0.68))
 
-        for hour in stride(from: 0.0, through: hours, by: 3.0) {
+        for hour in stride(from: 0.0, through: hours, by: 6.0) {
             let y = size.height * CGFloat(hour / hours)
             var line = Path()
             line.move(to: CGPoint(x: gutter, y: y))
             line.addLine(to: CGPoint(x: size.width, y: y))
             context.stroke(line, with: .color(Ink.line), lineWidth: 1)
 
-            let clock = Int((anchor + hour).truncatingRemainder(dividingBy: 24))
+            // The first and last labels sit inside the chart, not half off it.
+            let edge: UnitPoint = hour == 0 ? .topTrailing : (hour >= hours ? .bottomTrailing : .trailing)
             context.draw(
-                Text(String(format: "%02d", clock))
+                Text(hourLabel(hour))
                     .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded),
+                    .foregroundColor(Ink.faded),
                 at: CGPoint(x: gutter - 7, y: y),
-                anchor: .trailing
+                anchor: edge
             )
         }
 
@@ -215,11 +392,9 @@ struct NightsTimeline: View {
                 continue
             }
             for entry in found {
-                let start = Stats.minuteOfNight(entry.bedtime) / 60
-                let from = min(max(0, start), hours - 0.2)
-                let to = min(hours, from + max(0.25, entry.window / 3600))
-                let top = size.height * CGFloat(from / hours)
-                let bottom = size.height * CGFloat(to / hours)
+                let span = scale.span(entry)
+                let top = size.height * CGFloat(span.from / hours)
+                let bottom = size.height * CGFloat(span.to / hours)
                 let rect = CGRect(
                     x: x - barWidth / 2,
                     y: top,
@@ -242,37 +417,25 @@ struct NightsTimeline: View {
     }
 }
 
+/// One number and what it is.
 struct Tile: View {
-    var symbol: String
     var value: String
     var label: String
-    var tint: Color = Ink.accent
-
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: symbol)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.pickupValue)
+                .monospacedDigit()
+                .foregroundStyle(Ink.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Text(label)
                 .font(.pickupCaption)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(value)
-                    .font(.pickupValue)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                Text(label)
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
-            }
+                .foregroundStyle(Ink.dim)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Ink.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Ink.line, lineWidth: 1)
-        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label): \(value)")
     }
@@ -355,7 +518,7 @@ struct StageSplitBar: View {
 struct StageLegend: View {
     var shares: [StageShare]
 
-    private let columns = [GridItem(.adaptive(minimum: 72), spacing: 8, alignment: .leading)]
+    private let columns = [GridItem(.adaptive(minimum: 92), spacing: 8, alignment: .leading)]
 
     var body: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
@@ -365,10 +528,10 @@ struct StageLegend: View {
                         .fill(StageInk.color(share.kind))
                         .frame(width: 8, height: 8)
                     Text(StageSplit.name(share.kind))
-                        .font(.pickupMicro)
+                        .font(.pickupCaption)
                         .foregroundStyle(Ink.dim)
                     Text(StageSplit.percent(share.share))
-                        .font(.pickupMicro)
+                        .font(.pickupCaption)
                         .monospacedDigit()
                         .foregroundStyle(Ink.faded)
                 }
@@ -425,42 +588,27 @@ struct UndoBanner: View {
     }
 }
 
-/// The first-run card Now, Trends and Log share, so an empty screen always says
-/// the same thing about what will fill it.
+/// What an empty screen says about what will fill it.
 struct EmptyCard: View {
     var symbol: String
     var title: String
     var message: String
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(.largeTitle, design: .rounded, weight: .light))
-                .foregroundStyle(Ink.surface)
+                .font(.pickupTitle)
+                .foregroundStyle(Ink.accent)
+                .accessibilityHidden(true)
             Text(title)
-                .font(.pickupLabel)
+                .font(.pickupHeadline)
                 .foregroundStyle(Ink.text)
             Text(message)
-                .font(.pickupCaption)
+                .font(.pickupFootnote)
                 .foregroundStyle(Ink.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            if let actionTitle, let action {
-                Button(action: action) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plus")
-                        Text(actionTitle)
-                    }
-                    .font(.pickupHeadline)
-                    .foregroundStyle(Ink.onAccent)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: Layout.rowHeight)
-                    .background(Glow.sleep, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .card()
     }

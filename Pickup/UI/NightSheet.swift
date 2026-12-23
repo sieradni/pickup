@@ -5,8 +5,9 @@ import SwiftUI
 /// still being dragged cannot write half a session or churn Health.
 ///
 /// A new session opens on the app's own guess rather than a fixed 23:00, and
-/// says where that guess came from. The times are adjusted where they are
-/// shown: one tap on a time, and a nudge either way beside it.
+/// says where that guess came from. The times are clock times: which side of
+/// midnight they fall on, and whether the result is a night or a nap, follows
+/// from them.
 struct NightSheet: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
@@ -18,9 +19,10 @@ struct NightSheet: View {
     @State private var loaded = false
     @State private var issue: DraftIssue?
     @State private var confirming: Confirm?
-    @State private var suggestion: SleepSuggestion?
     @State private var options: [SleepSuggestion] = []
     @State private var original: SleepSession?
+    /// The draft as it opened, so Save can tell a correction from a look.
+    @State private var opened: NightDraft?
 
     /// The two things the sheet can do that need a second tap.
     private enum Confirm: String, Identifiable, Equatable {
@@ -52,20 +54,20 @@ struct NightSheet: View {
 
     /// A window already covered is savable: Save asks before replacing it.
     private var canSave: Bool {
-        guard let validation else { return true }
+        guard let validation, !unchanged else { return true }
         return validation == .overlapsExisting
-    }
-
-    /// The draft has moved away from the window the app proposed.
-    private var drifted: Bool {
-        guard let suggestion else { return false }
-        return !draft.matches(suggestion)
     }
 
     /// A detected session nobody has looked at yet.
     private var detected: SleepSession? {
         guard let original, original.source != .manual, !original.reviewed else { return nil }
         return original
+    }
+
+    private var unchanged: Bool { draft == opened }
+
+    private var saveTitle: String {
+        detected != nil && unchanged ? "Looks right" : "Save"
     }
 
     var body: some View {
@@ -78,20 +80,14 @@ struct NightSheet: View {
                         if let notice {
                             message(notice.message, warning: true)
                         }
-                        if validation == .overlapsExisting {
+                        if validation == .overlapsExisting, !unchanged {
                             message(replaceMessage, warning: false)
-                        }
-                        if let detected {
-                            detectedBanner(detected)
                         }
                         if !options.isEmpty, nightID == nil {
                             suggestionsStrip
                         }
                         form
                         notes
-                        if detected != nil {
-                            looksRight
-                        }
                         if nightID != nil {
                             deleteButton
                         }
@@ -110,7 +106,7 @@ struct NightSheet: View {
                         .frame(minHeight: Layout.minTarget)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
+                    Button(saveTitle, action: save)
                         .font(.pickupBody)
                         .foregroundStyle(canSave ? Ink.accent : Ink.faded)
                         .disabled(!canSave)
@@ -123,10 +119,6 @@ struct NightSheet: View {
         .presentationBackground(Ink.bg)
         .onAppear(perform: load)
         .onChange(of: draft) { _, _ in issue = nil }
-        .onChange(of: draft.kind) { _, next in
-            guard nightID == nil, loaded else { return }
-            reseed(kind: next)
-        }
         .confirmationDialog(
             confirmTitle,
             isPresented: Binding(
@@ -157,129 +149,60 @@ struct NightSheet: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Fmt.duration(draft.asleep))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Fmt.duration(draft.asleep)) asleep")
                     .font(.system(size: durationSize, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Ink.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.4)
-                Text("ASLEEP")
-                    .font(.pickupMicro)
-                    .tracking(1.6)
-                    .foregroundStyle(Ink.faded)
-            }
-            HStack(spacing: 6) {
-                Image(systemName: draft.kind.symbol)
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
-                Text(draft.day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                    .font(.pickupCaption)
+                Text(summaryLine)
+                    .font(.pickupLabel)
                     .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let suggestion, nightID == nil {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("SUGGESTED")
-                        .font(.pickupMicro)
-                        .tracking(1.4)
-                        .foregroundStyle(Ink.accent)
-                    Text(suggestion.reason)
-                        .font(.pickupCaption)
-                        .foregroundStyle(Ink.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if drifted {
-                        Button("Reset") { draft.apply(suggestion) }
-                            .font(.pickupCaption)
-                            .foregroundStyle(Ink.accent)
-                            .frame(minHeight: Layout.minTarget)
-                    }
-                }
-            }
-            stageBar
+            .accessibilityElement(children: .combine)
             if !stageShares.isEmpty {
+                stageBar
                 StageLegend(shares: stageShares)
             }
-            HStack(spacing: 0) {
-                metric(Fmt.duration(draft.window), caption: "in bed")
-                rule
-                metric(Fmt.duration(draft.awake), caption: "awake")
-                rule
-                metric(efficiency, caption: "efficiency")
+            if let original, original.source != .manual {
+                Text(Provenance.explain(original))
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .card()
+    }
+
+    private var summaryLine: String {
+        let day = draft.day.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return draft.awake >= 60 ? "\(day), \(Fmt.duration(draft.window)) in bed" : day
     }
 
     private var stageShares: [StageShare] {
         StageSplit.shares(draft.stages)
     }
 
-    @ViewBuilder
+    /// The stages in the order they were slept.
     private var stageBar: some View {
         let segments = draft.stages.filter { $0.duration > 60 }
-        // A detected night carries only the awake stretches the phone saw, so a
-        // stage layout would draw them as the whole night. It falls back to the
-        // efficiency bar until there is a real sleep stage to draw beside them.
-        let measured = segments.contains { $0.kind != .awake }
-        GeometryReader { geo in
-            if !measured {
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Ink.surface)
-                    Capsule()
-                        .fill(Glow.sleep)
-                        .frame(width: max(2, geo.size.width * CGFloat(draft.efficiency)))
+        return GeometryReader { geo in
+            let total = max(1, segments.reduce(0) { $0 + $1.duration })
+            let gap = CGFloat(max(0, segments.count - 1)) * 1.5
+            let room = max(1, geo.size.width - gap)
+            HStack(spacing: 1.5) {
+                ForEach(segments.indices, id: \.self) { index in
+                    Rectangle()
+                        .fill(StageInk.color(segments[index].kind))
+                        .frame(width: max(1.5, room * CGFloat(segments[index].duration / total)))
                 }
-            } else {
-                let total = max(1, segments.reduce(0) { $0 + $1.duration })
-                let gap = CGFloat(max(0, segments.count - 1)) * 1.5
-                let room = max(1, geo.size.width - gap)
-                HStack(spacing: 1.5) {
-                    ForEach(segments.indices, id: \.self) { index in
-                        Rectangle()
-                            .fill(StageInk.color(segments[index].kind))
-                            .frame(width: max(1.5, room * CGFloat(segments[index].duration / total)))
-                    }
-                }
-                .clipShape(Capsule())
             }
+            .clipShape(Capsule())
         }
         .frame(height: 10)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            stageShares.isEmpty
-                ? "Efficiency \(efficiency)"
-                : stageShares.map { "\(StageSplit.name($0.kind)) \(StageSplit.percent($0.share))" }.joined(separator: ", ")
-        )
-    }
-
-    private func metric(_ value: String, caption: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.pickupValue)
-                .monospacedDigit()
-                .foregroundStyle(Ink.text)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(caption)
-                .font(.pickupMicro)
-                .foregroundStyle(Ink.faded)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var rule: some View {
-        Rectangle()
-            .fill(Ink.line)
-            .frame(width: 1, height: 30)
-            .padding(.horizontal, 12)
-    }
-
-    private var efficiency: String {
-        guard draft.window > 0 else { return "—" }
-        return "\(Int((draft.efficiency * 100).rounded()))%"
+        .accessibilityHidden(true)
     }
 
     // MARK: - Guesses
@@ -288,10 +211,7 @@ struct NightSheet: View {
     /// without typing anything.
     private var suggestionsStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("START FROM")
-                .font(.pickupMicro)
-                .tracking(1.6)
-                .foregroundStyle(Ink.faded)
+            SectionTitle("Start from")
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(options) { option in
@@ -301,6 +221,12 @@ struct NightSheet: View {
                 .padding(.vertical, 2)
             }
             .scrollIndicators(.hidden)
+            if let chosen = options.first(where: { draft.matches($0) }) {
+                Text(chosen.reason)
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -315,11 +241,12 @@ struct NightSheet: View {
                     .font(.pickupFootnote)
                     .foregroundStyle(selected ? Ink.text : Ink.dim)
                 Text(Fmt.span(option.bedtime, option.wake))
-                    .font(.pickupMicro)
+                    .font(.pickupCaption)
                     .monospacedDigit()
-                    .foregroundStyle(Ink.faded)
+                    .foregroundStyle(Ink.dim)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             .frame(minHeight: Layout.minTarget)
             .background(
                 Ink.surface.opacity(selected ? 0.8 : 0.45),
@@ -331,240 +258,170 @@ struct NightSheet: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-    }
-
-    private func detectedBanner(_ session: SleepSession) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: session.source.symbol)
-                    .font(.pickupMicro)
-                Text(session.source == .health ? "Imported from Apple Health" : "Detected from your phone")
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.text)
-                Spacer(minLength: 0)
-            }
-            Text("\(Fmt.span(session.bedtime, session.wake)) was added without you typing it. Nudge the times, or say it looks right.")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            Button {
-                draft.apply(session)
-            } label: {
-                Text("Use detected times")
-                    .font(.pickupFootnote)
-                    .foregroundStyle(Ink.accent)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: Layout.minTarget)
-                    .background(Ink.surface.opacity(0.6), in: Capsule())
-                    .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(14)
-        .background(
-            Ink.accent.opacity(0.1),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .foregroundStyle(Ink.accent)
-    }
-
-    /// Accepts the app's recording as it stands, without changing a value.
-    private var looksRight: some View {
-        Button {
-            if let nightID { store.markReviewed(nightID) }
-            dismiss()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark")
-                Text("Looks right")
-            }
-            .font(.pickupHeadline)
-            .foregroundStyle(Ink.text)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: Layout.rowHeight)
-            .background(Ink.surface.opacity(0.6), in: Capsule())
-            .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     // MARK: - Form
 
     private var form: some View {
         VStack(spacing: 0) {
-            kindRow
-            divider
+            if nightID == nil {
+                kindRow
+                divider
+            }
             dayRow
             divider
             timeRow(
                 symbol: "moon.fill",
-                title: "Bed",
+                title: "Went to bed",
                 date: Binding(
                     get: { draft.bedtime },
-                    set: { draft.setBed($0) }
+                    set: { draft.setBedClock($0) }
                 ),
                 nudge: { draft.moveBed(by: $0) }
             )
             divider
             timeRow(
                 symbol: "sunrise.fill",
-                title: "Wake",
+                title: "Woke up",
                 date: Binding(
                     get: { draft.wake },
-                    set: { draft.setWake($0) }
+                    set: { draft.setWakeClock($0) }
                 ),
                 nudge: { draft.moveWake(by: $0) }
             )
             divider
-            sleptRow
+            awakeRow
         }
         .padding(.horizontal, 16)
-        .background(
-            Ink.surface.opacity(0.45),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
+        .card()
     }
 
-    private var kindRow: some View {
+    private func rowTitle(_ title: String, symbol: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: draft.kind.symbol)
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-                .frame(width: 18)
-            Text("Kind")
+            Image(systemName: symbol)
+                .font(.pickupFootnote)
+                .foregroundStyle(Ink.accent)
+                .frame(minWidth: 22)
+                .accessibilityHidden(true)
+            Text(title)
                 .font(.pickupLabel)
                 .foregroundStyle(Ink.text)
-            Spacer()
-            Picker(
-                "Kind",
-                selection: Binding(
-                    get: { draft.kind },
-                    set: { draft.setKind($0) }
-                )
-            ) {
-                Text("Night").tag(SessionKind.night)
-                Text("Nap").tag(SessionKind.nap)
-            }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 160)
-            .tint(Ink.accent)
         }
-        .padding(.vertical, 4)
+    }
+
+    /// Only a new session asks: it changes which guess the editor starts from.
+    /// After that the times decide, here as everywhere else.
+    private var kindRow: some View {
+        Picker(
+            "Kind",
+            selection: Binding(
+                get: { draft.kind },
+                set: { reseed(kind: $0) }
+            )
+        ) {
+            Text("Night").tag(SessionKind.night)
+            Text("Nap").tag(SessionKind.nap)
+        }
+        .pickerStyle(.segmented)
         .frame(minHeight: Layout.rowHeight)
     }
 
     private var dayRow: some View {
         HStack(spacing: 12) {
-            Image(systemName: "calendar")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-                .frame(width: 18)
-            Text("Wake day")
-                .font(.pickupLabel)
-                .foregroundStyle(Ink.text)
-            Spacer()
+            rowTitle("Woke up on", symbol: "calendar")
+            Spacer(minLength: 6)
             DatePicker(
-                "Wake day",
+                "Woke up on",
                 selection: Binding(
                     get: { draft.day },
-                    set: { draft.shiftDay(to: $0) }
+                    set: { day in
+                        draft.shiftDay(to: day)
+                        if nightID == nil {
+                            options = store.suggestions(kind: draft.kind, day: draft.day)
+                        }
+                    }
                 ),
+                in: ...Date(),
                 displayedComponents: .date
             )
             .labelsHidden()
             .datePickerStyle(.compact)
-            .tint(Ink.dim)
             .frame(minHeight: Layout.minTarget)
         }
         .padding(.vertical, 4)
         .frame(minHeight: Layout.rowHeight)
     }
 
-    /// The time on its own line, a one-tap time picker, and the two nudges that
-    /// fix a guess nine times out of ten.
+    /// A one-tap time picker, and under it the day the time falls on with the
+    /// two nudges that fix a guess nine times out of ten.
     private func timeRow(
         symbol: String,
         title: String,
         date: Binding<Date>,
         nudge: @escaping (TimeInterval) -> Void
     ) -> some View {
-        VStack(spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 18)
-                Text(title)
-                    .font(.pickupLabel)
-                    .foregroundStyle(Ink.text)
+                rowTitle(title, symbol: symbol)
                 Spacer(minLength: 6)
-                DatePicker("", selection: date, displayedComponents: .hourAndMinute)
+                DatePicker(title, selection: date, displayedComponents: .hourAndMinute)
                     .labelsHidden()
                     .datePickerStyle(.compact)
-                    .tint(Ink.dim)
                     .frame(minHeight: Layout.minTarget)
             }
             HStack(spacing: 8) {
-                Text(date.wrappedValue.formatted(.dateTime.weekday(.abbreviated).day()))
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
+                Text(date.wrappedValue.formatted(.dateTime.weekday(.wide).day()))
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
                 Spacer(minLength: 0)
-                chip("−15m") { nudge(-15 * 60) }
-                chip("+15m") { nudge(15 * 60) }
+                chip("−15m", spoken: "\(title) 15 minutes earlier") {
+                    nudge(-15 * 60)
+                    draft.fitKind()
+                }
+                chip("+15m", spoken: "\(title) 15 minutes later") {
+                    nudge(15 * 60)
+                    draft.fitKind()
+                }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
     }
 
-    private var sleptRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "bed.double.fill")
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.dim)
-                    .frame(width: 18)
-                Text("Slept")
-                    .font(.pickupLabel)
-                    .foregroundStyle(Ink.text)
-                Spacer()
-                chip("−5m") { draft.setSlept(draft.asleep - 5 * 60) }
-                Text(Fmt.duration(draft.asleep))
-                    .font(.pickupBody)
+    /// Time awake inside the window. Counting up from none keeps a night with
+    /// no waking exactly as long as its window.
+    private var awakeRow: some View {
+        Stepper {
+            VStack(alignment: .leading, spacing: 2) {
+                rowTitle("Awake in between", symbol: "bed.double.fill")
+                Text(draft.awake < 60 ? "None" : Fmt.duration(draft.awake))
+                    .font(.pickupFootnote)
                     .monospacedDigit()
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1)
-                chip("+5m") { draft.setSlept(draft.asleep + 5 * 60) }
+                    .foregroundStyle(Ink.dim)
+                    .padding(.leading, 34)
             }
-            Slider(
-                value: Binding(
-                    get: { draft.asleep / 60 },
-                    set: { draft.setSlept($0 * 60) }
-                ),
-                in: 0...max(60, draft.window / 60),
-                step: 5
-            )
-            .tint(Ink.accent)
-            Text("\(Fmt.duration(draft.awake)) awake inside the window")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.faded)
+        } onIncrement: {
+            draft.setSlept(draft.asleep - 5 * 60)
+        } onDecrement: {
+            draft.setSlept(draft.asleep + 5 * 60)
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .frame(minHeight: Layout.rowHeight)
     }
 
-    private func chip(_ text: String, action: @escaping () -> Void) -> some View {
+    private func chip(_ text: String, spoken: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(text)
                 .font(.pickupFootnote)
                 .monospacedDigit()
-                .foregroundStyle(Ink.dim)
+                .foregroundStyle(Ink.text)
+                .padding(.horizontal, 12)
                 .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget)
-                .background(Ink.surface.opacity(0.7), in: Capsule())
+                .background(Ink.surface, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(spoken)
     }
 
     private var divider: some View {
@@ -575,10 +432,7 @@ struct NightSheet: View {
 
     private var notes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("NOTE")
-                .font(.pickupMicro)
-                .tracking(1.6)
-                .foregroundStyle(Ink.faded)
+            SectionTitle("Note")
             TextField(
                 "Travel, illness, anything worth remembering",
                 text: $draft.note,
@@ -621,7 +475,7 @@ struct NightSheet: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "trash")
-                Text(draft.kind == .nap ? "Delete nap" : "Delete session")
+                Text(draft.kind == .nap ? "Delete nap" : "Delete night")
             }
             .font(.pickupFootnote)
             .foregroundStyle(Ink.danger)
@@ -650,6 +504,7 @@ struct NightSheet: View {
         }
         original = session
         draft = NightDraft(night: session)
+        opened = draft
     }
 
     /// Replaces the draft with the app's guess for the day it is filed under.
@@ -659,11 +514,9 @@ struct NightSheet: View {
     private func reseed(kind: SessionKind) {
         options = store.suggestions(kind: kind, day: draft.day)
         if let best = options.first {
-            suggestion = best
             draft.apply(best)
             return
         }
-        suggestion = nil
         var fallback = kind == .nap
             ? NightDraft.nap(for: draft.day)
             : NightDraft.blank(for: draft.day)
@@ -704,6 +557,11 @@ struct NightSheet: View {
     }
 
     private func save() {
+        if let nightID, unchanged {
+            store.markReviewed(nightID)
+            dismiss()
+            return
+        }
         guard validation != .overlapsExisting else {
             confirming = .replace
             return

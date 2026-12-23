@@ -1,41 +1,42 @@
 import SwiftUI
+import UIKit
+
+/// A session about to be typed in, and the day it belongs to.
+struct NewSession: Identifiable, Hashable {
+    let day: Date
+    let kind: SessionKind
+
+    var id: String { "\(kind.rawValue)-\(day.timeIntervalSince1970)" }
+}
 
 struct NowView: View {
     @EnvironmentObject private var store: Store
     @State private var showSettings = false
     @State private var editing: NightRef?
     @State private var adding: NewSession?
-    @State private var pulse = false
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 52
-    @ScaledMetric(relativeTo: .largeTitle) private var ringBase: CGFloat = 268
-
-    /// A session being typed in, and the day it belongs to.
-    private struct NewSession: Identifiable {
-        let day: Date
-        let kind: SessionKind
-
-        var id: String { "\(kind.rawValue)-\(day.timeIntervalSince1970)" }
-    }
+    @ScaledMetric(relativeTo: .largeTitle) private var displaySize: CGFloat = 50
+    @ScaledMetric(relativeTo: .largeTitle) private var ringBase: CGFloat = 248
 
     var body: some View {
         ZStack(alignment: .bottom) {
             NightSky()
             ScrollView {
-                VStack(spacing: 26) {
+                VStack(spacing: 24) {
                     header
                     if let issue = store.storageIssue {
                         StorageNotice(text: issue.message)
                     }
-                    addedForYou
-                    napOfferCard
-                    ringBlock
-                    times
-                    actionRow
+                    if !store.sleeping {
+                        question
+                    }
+                    ring
+                    sleepButton
                     todayCard
-                    strip
+                    if !store.sessions.isEmpty {
+                        strip
+                    }
                 }
-                .padding(.horizontal, 22)
+                .padding(.horizontal, 20)
                 .padding(.top, 10)
                 .padding(.bottom, 30)
             }
@@ -59,374 +60,268 @@ struct NowView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(Date.now.formatted(.dateTime.weekday(.wide)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.now.formatted(.dateTime.weekday(.wide)))
                     .font(.pickupTitle)
                     .foregroundStyle(Ink.text)
-                HStack(spacing: 6) {
-                    if store.sleeping {
-                        Circle()
-                            .fill(Ink.positive)
-                            .frame(width: 6, height: 6)
-                            .opacity(pulse ? 0.25 : 1)
-                    }
-                    Text(subtitle)
-                        .font(.pickupFootnote)
-                        .foregroundStyle(Ink.dim)
-                }
+                    .accessibilityAddTraits(.isHeader)
+                Text(store.now.formatted(.dateTime.day().month(.wide)))
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
             }
             Spacer()
-            IconButton(symbol: "gearshape.fill", label: "Settings") {
+            Button {
                 showSettings = true
+            } label: {
+                IconFace(symbol: "gearshape.fill")
             }
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
         }
     }
 
-    private var subtitle: String {
-        if let pending = store.pendingReview {
-            return pending.kind == .nap ? "Nap added automatically" : "Night added automatically"
-        }
-        if store.sleeping, let bedtime = store.tracking.bedtime {
-            return Fmt.clock(bedtime)
-        }
-        return Date.now.formatted(.dateTime.month(.abbreviated).day())
-    }
+    // MARK: - The one thing worth asking about
 
-    // MARK: - What the app added on its own
-
-    /// A detected session that has not been accepted or corrected yet, said out
-    /// loud with the two things worth doing about it.
+    /// At most one card asks for something: being able to detect sleep at all
+    /// comes first, then what was recorded, then what might have been sleep.
     @ViewBuilder
-    private var addedForYou: some View {
-        if let session = store.pendingReview {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: session.kind.symbol)
-                        .font(.pickupMicro)
-                        .foregroundStyle(Ink.accent)
-                    Text(addedTitle(session))
+    private var question: some View {
+        if store.detection == .notAsked {
+            AskCard(
+                symbol: "wand.and.stars",
+                title: "Let your phone find your sleep",
+                message: "It already keeps a week of motion history: when it lay still, and when you picked it up. With access to that, your nights are filled in even if you don't open Pickup for days. Nothing leaves this phone."
+            ) {
+                ButtonPair {
+                    PillButton(title: "Turn on", primary: true) {
+                        Task { await store.setMotionRead(true) }
+                    }
+                    PillButton(title: "Not now") {
+                        Task { await store.setMotionRead(false) }
+                    }
+                }
+            }
+        } else if store.detection == .denied && store.prefs.motionRead {
+            AskCard(
+                symbol: "wand.and.stars",
+                title: "Sleep can't be found by itself",
+                message: "Motion access is off for Pickup. Until it is on, times are only a guess from when you open the app."
+            ) {
+                ButtonPair {
+                    PillButton(title: "Open Settings", primary: true) { PhoneSettings.open() }
+                    PillButton(title: "Leave it off") {
+                        Task { await store.setMotionRead(false) }
+                    }
+                }
+            }
+        } else if let session = store.pendingReview {
+            reviewCard(session)
+        } else if let offer = store.napOffer {
+            offerCard(offer)
+        }
+    }
+
+    /// A session the app recorded on its own, how it knows, and the two things
+    /// worth doing about it. An estimate leads with correcting it.
+    private func reviewCard(_ session: SleepSession) -> some View {
+        let guessed = session.source == .pickup && session.basis == .estimate
+        let others = store.addedWhileAway.count
+        return AskCard(
+            symbol: session.kind.symbol,
+            title: reviewTitle(session, guessed: guessed),
+            times: "\(Fmt.span(session.bedtime, session.wake)), \(Fmt.duration(session.asleep)) asleep",
+            message: Provenance.explain(session)
+        ) {
+            ButtonPair {
+                PillButton(title: "Looks right", primary: !guessed) {
+                    store.markReviewed(session.id)
+                    Feedback.tap(store.prefs.haptics)
+                }
+                PillButton(title: "Adjust", primary: guessed) {
+                    editing = NightRef(id: session.id)
+                }
+            }
+            if others > 0 {
+                Button {
+                    store.markReviewed(session.id)
+                    store.markAllReviewed()
+                    Feedback.success(store.prefs.haptics)
+                } label: {
+                    Text("Accept this and \(others) earlier")
                         .font(.pickupLabel)
-                        .foregroundStyle(Ink.text)
-                    Spacer(minLength: 0)
-                }
-                Text("\(Fmt.span(session.bedtime, session.wake)) · \(Fmt.duration(session.asleep))")
-                    .font(.pickupFootnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-                Text(addedReason(session))
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.faded)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    bannerButton("Adjust", symbol: "slider.horizontal.3", primary: true) {
-                        editing = NightRef(id: session.id)
-                    }
-                    bannerButton("Looks right", symbol: "checkmark", primary: false) {
-                        store.markReviewed(session.id)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .card()
-        }
-    }
-
-    private func addedTitle(_ session: SleepSession) -> String {
-        if session.source == .health {
-            return session.kind == .nap ? "Nap from Apple Health" : "Night from Apple Health"
-        }
-        return session.kind == .nap ? "Nap added for you" : "Night added for you"
-    }
-
-    private func addedReason(_ session: SleepSession) -> String {
-        switch session.source {
-        case .health:
-            return "Apple Health already had this sleep. Keep it, or correct the times."
-        case .pickup:
-            if session.awake >= 10 * 60 {
-                return "Recorded from your phone, with \(Fmt.duration(session.awake)) awake inside. Keep it, or correct the times."
-            }
-            return "The app recorded this from your phone. Keep it, or correct the times."
-        case .manual:
-            return "Typed in by you."
-        }
-    }
-
-    private func bannerButton(
-        _ title: String,
-        symbol: String,
-        primary: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.pickupMicro)
-                Text(title)
-                    .font(.pickupBody)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .foregroundStyle(primary ? Ink.onAccent : Ink.text)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: Layout.minTarget)
-            .background {
-                if primary {
-                    Glow.sleep
-                } else {
-                    Ink.surface.opacity(0.6)
-                }
-            }
-            .clipShape(Capsule())
-            .overlay {
-                if !primary {
-                    Capsule().stroke(Ink.line, lineWidth: 1)
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - A rest the app will not call a nap on its own
-
-    /// A still phone by day is not proof of sleep. The rest is offered once,
-    /// with the two answers that settle it, and nothing is counted until then.
-    @ViewBuilder
-    private var napOfferCard: some View {
-        if let offer = store.napOffer {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: SessionKind.nap.symbol)
-                        .font(.pickupMicro)
                         .foregroundStyle(Ink.accent)
-                    Text("Possible nap")
-                        .font(.pickupLabel)
-                        .foregroundStyle(Ink.text)
-                    Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: Layout.minTarget)
+                        .contentShape(Rectangle())
                 }
-                Text("\(Fmt.span(offer.bedtime, offer.wake)) · \(Fmt.duration(offer.asleep))")
-                    .font(.pickupFootnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-                Text("The phone was still. Add it if you slept, or say no and that day is not asked about again.")
-                    .font(.pickupCaption)
-                    .foregroundStyle(Ink.faded)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    bannerButton("Add nap", symbol: "plus", primary: true) {
-                        addNap(offer)
-                    }
-                    bannerButton("No thanks", symbol: "xmark", primary: false) {
-                        store.dismissNapOffer()
-                    }
-                }
+                .buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .card()
+        }
+    }
+
+    private func reviewTitle(_ session: SleepSession, guessed: Bool) -> String {
+        let kind = session.kind.title
+        return guessed ? "\(kind) estimated" : "\(kind) recorded"
+    }
+
+    /// A still phone by day is not proof of sleep, so it is asked about once
+    /// and nothing is counted until the answer.
+    private func offerCard(_ offer: SleepSession) -> some View {
+        AskCard(
+            symbol: offer.kind.symbol,
+            title: "Were you asleep?",
+            times: "\(Fmt.span(offer.bedtime, offer.wake)), \(Fmt.duration(offer.asleep))",
+            message: "Your phone lay still, but that could also be a desk. It only counts if you say so."
+        ) {
+            ButtonPair {
+                PillButton(title: "Yes, add it", primary: true) { accept(offer) }
+                PillButton(title: "No") { store.dismissNapOffer() }
+            }
         }
     }
 
     // MARK: - The day so far
 
-    private var ringBlock: some View {
-        ZStack {
-            SleepRing(
-                progress: progress,
-                gradient: store.sleeping ? Glow.sleep : Glow.dawn
-            )
-            .frame(width: ringDiameter, height: ringDiameter)
-
-            VStack(spacing: 10) {
-                Text(value)
-                    .font(.system(size: displaySize, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.35)
-                    .contentTransition(.numericText())
-                Text(label)
-                    .font(.pickupMicro)
-                    .tracking(2.2)
-                    .foregroundStyle(Ink.faded)
+    private var ring: some View {
+        SleepRing(progress: progress, gradient: short ? Glow.dawn : Glow.sleep)
+            .overlay {
+                VStack(spacing: 6) {
+                    Text(ringValue)
+                        .font(.system(size: displaySize, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.35)
+                        .contentTransition(.numericText())
+                    Text(ringCaption)
+                        .font(.pickupLabel)
+                        .foregroundStyle(Ink.dim)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                }
+                .padding(.horizontal, 30)
             }
-            .padding(.horizontal, 28)
-        }
-        .padding(.top, 6)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ringSummary)
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: min(ringBase, 330))
+            .padding(8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(ringSummary)
+    }
+
+    private var ringValue: String {
+        if store.sleeping { return Fmt.duration(store.elapsed) }
+        return todayAsleep > 0 ? Fmt.duration(todayAsleep) : "0h"
+    }
+
+    private var ringCaption: String {
+        if let bedtime = store.tracking.bedtime { return "since \(Fmt.clock(bedtime))" }
+        return "of your \(Fmt.goal(store.prefs.goalHours)) goal"
     }
 
     private var ringSummary: String {
-        if store.sleeping {
-            return "Sleeping. \(Fmt.duration(todayAsleep)) recorded today"
-        }
-        if todayAsleep > 0 {
-            return "Slept \(Fmt.duration(todayAsleep)) of your \(Fmt.goal(store.prefs.goalHours)) goal today"
-        }
-        return "No sleep yet today. Goal \(Fmt.goal(store.prefs.goalHours))"
+        if store.sleeping { return "Sleeping for \(ringValue), \(ringCaption)" }
+        if todayAsleep > 0 { return "Slept \(ringValue) \(ringCaption)" }
+        return "No sleep recorded today. Goal \(Fmt.goal(store.prefs.goalHours))"
     }
 
-    private var ringDiameter: CGFloat { min(ringBase, 360) }
-
-    @ViewBuilder
-    private var times: some View {
-        if typeSize.isAccessibilitySize {
-            VStack(spacing: 10) {
-                pills
-            }
-        } else {
-            HStack(spacing: 10) {
-                pills
-            }
-        }
+    /// The ring is the day, naps included, until a new sleep starts: then it is
+    /// that sleep alone, which belongs to the day it will end on.
+    private var progress: Double {
+        let goal = store.prefs.goalHours * 3600
+        guard goal > 0 else { return 0 }
+        return min(1, (store.sleeping ? store.elapsed : todayAsleep) / goal)
     }
 
-    /// The two numbers the day is about, each of them a way into the editor.
-    @ViewBuilder
-    private var pills: some View {
-        let entries = todaySessions
-        timePill(
-            symbol: "moon.fill",
-            title: "Bed",
-            value: store.sleeping
-                ? store.tracking.bedtime.map(Fmt.clock)
-                : entries.first.map { Fmt.clock($0.bedtime) },
-            session: store.sleeping ? nil : entries.first
-        )
-        timePill(
-            symbol: "sunrise.fill",
-            title: "Wake",
-            value: store.sleeping ? nil : entries.last.map { Fmt.clock($0.wake) },
-            session: store.sleeping ? nil : entries.last
-        )
+    /// Well under the goal, in the colour the bars below use for the same thing.
+    private var short: Bool {
+        !store.sleeping && todayAsleep > 0 && todayAsleep / 3600 < store.prefs.goalHours - 1.5
     }
 
-    private func timePill(symbol: String, title: String, value: String?, session: SleepSession?) -> some View {
-        Button {
-            guard let session else { return }
-            editing = NightRef(id: session.id)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: symbol)
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.pickupMicro)
-                        .tracking(1.2)
-                        .foregroundStyle(Ink.faded)
-                    Text(value ?? "—")
-                        .font(.pickupLabel)
-                        .monospacedDigit()
-                        .foregroundStyle(value == nil ? Ink.faded : Ink.text)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: Layout.minTarget)
-            .background(Ink.surface.opacity(0.4), in: Capsule())
-            .overlay(Capsule().stroke(Ink.line, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(session == nil)
-        .accessibilityLabel("\(title) time")
-        .accessibilityValue(value ?? "not recorded")
-        .accessibilityHint(session == nil ? "" : "Adjust this session")
-    }
-
-    private var actionRow: some View {
-        HStack(spacing: 10) {
+    private var sleepButton: some View {
+        VStack(spacing: 10) {
             Button {
                 store.toggleSleep()
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: store.sleeping ? "sunrise.fill" : "moon.fill")
-                        .font(.pickupHeadline)
-                    Text(store.sleeping ? "Wake" : "Sleep")
-                        .font(.pickupBody)
-                }
-                .foregroundStyle(store.sleeping ? Color(hex: Palette.dawnInk) : Ink.onAccent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 56)
-                .background {
-                    if store.sleeping {
-                        Glow.dawn
-                    } else {
-                        Glow.sleep
+                Label(buttonTitle, systemImage: buttonSymbol)
+                    .font(.pickupBody)
+                    .foregroundStyle(buttonInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 56)
+                    .background {
+                        if store.justStarted {
+                            Capsule().fill(Ink.surface)
+                        } else if store.sleeping {
+                            Capsule().fill(Glow.dawn)
+                        } else {
+                            Capsule().fill(Glow.sleep)
+                        }
                     }
-                }
-                .clipShape(Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
 
-            if !store.sleeping {
-                IconButton(symbol: SessionKind.nap.symbol, label: "Add a nap", diameter: 56) {
-                    adding = NewSession(day: store.now, kind: .nap)
-                }
-            }
-
-            if let last = store.lastSession, !store.sleeping {
-                IconButton(symbol: "slider.horizontal.3", label: "Adjust your last session", diameter: 56) {
-                    editing = NightRef(id: last.id)
-                }
-            } else if !store.sleeping {
-                IconButton(symbol: "plus", label: "Add a night", diameter: 56) {
-                    adding = NewSession(day: store.now, kind: .night)
-                }
+            if let buttonNote {
+                Text(buttonNote)
+                    .font(.pickupFootnote)
+                    .foregroundStyle(Ink.dim)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    /// Today's sessions in the order they happened, so a nap sits beside the
-    /// night it followed instead of hiding inside a daily total.
+    private var buttonTitle: String {
+        if store.justStarted { return "Cancel" }
+        return store.sleeping ? "I'm awake" : "Going to sleep"
+    }
+
+    private var buttonSymbol: String {
+        if store.justStarted { return "xmark" }
+        return store.sleeping ? "sunrise.fill" : "moon.fill"
+    }
+
+    private var buttonInk: Color {
+        if store.justStarted { return Ink.text }
+        return store.sleeping ? Color(hex: Palette.dawnInk) : Ink.onAccent
+    }
+
+    /// What the button does that its name does not say.
+    private var buttonNote: String? {
+        if store.justStarted { return "Good night. Under 20 minutes nothing is recorded." }
+        if store.sleeping { return nil }
+        return store.detection == .on ? "Optional. Your phone finds your nights without it." : nil
+    }
+
     private var todayCard: some View {
-        let entries = todaySessions
-        let total = todayAsleep
-        return VStack(alignment: .leading, spacing: 12) {
+        let entries = store.sessionsOn(store.now)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("TODAY")
-                    .font(.pickupMicro)
-                    .tracking(1.6)
-                    .foregroundStyle(Ink.faded)
-                Spacer()
-                Text(entries.isEmpty && !store.sleeping ? "—" : Fmt.duration(total))
-                    .font(.pickupCaption)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
+                SectionTitle("Today")
+                addMenu
             }
 
-            if entries.isEmpty && !store.sleeping {
-                Text("Nothing recorded yet today.")
-                    .font(.pickupCaption)
+            if entries.isEmpty {
+                Text(emptyToday)
+                    .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                if store.sleeping, let bedtime = store.tracking.bedtime {
-                    liveRow(bedtime)
-                }
-                ForEach(entries) { session in
-                    sessionRow(session)
+                VStack(spacing: 0) {
+                    ForEach(entries) { session in
+                        SessionRow(session: session) {
+                            editing = NightRef(id: session.id)
+                        }
+                    }
                 }
             }
 
-            if !hasNightToday && !store.sleeping {
+            if !store.sleeping, !entries.contains(where: { $0.kind == .night }) {
                 nightHelper
             }
 
-            if let gap = missingYesterday {
-                gapRow(gap)
+            if let day = missingYesterday {
+                gapRow(day)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -434,83 +329,34 @@ struct NowView: View {
         .card()
     }
 
-    private func sessionRow(_ session: SleepSession) -> some View {
-        Button {
-            editing = NightRef(id: session.id)
-        } label: {
-            HStack(spacing: 10) {
-                Text(session.source.tag)
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
-                    .frame(minWidth: 34, alignment: .leading)
-                Text(Fmt.span(session.bedtime, session.wake))
-                    .font(.pickupFootnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                if session.kind == .nap {
-                    Text("nap")
-                        .font(.pickupMicro)
-                        .foregroundStyle(Ink.faded)
-                }
-                Spacer(minLength: 6)
-                if !session.note.isEmpty {
-                    Image(systemName: "note.text")
-                        .font(.pickupMicro)
-                        .foregroundStyle(Ink.faded)
-                }
-                Text(Fmt.duration(session.asleep))
-                    .font(.pickupFootnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-                Text("Adjust")
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.dim)
+    private var addMenu: some View {
+        Menu {
+            Button {
+                adding = NewSession(day: store.now, kind: .night)
+            } label: {
+                Label("Night", systemImage: SessionKind.night.symbol)
             }
-            .frame(minHeight: Layout.minTarget)
-            .contentShape(Rectangle())
+            Button {
+                adding = NewSession(day: store.now, kind: .nap)
+            } label: {
+                Label("Nap", systemImage: SessionKind.nap.symbol)
+            }
+        } label: {
+            Label("Add", systemImage: "plus")
+                .font(.pickupLabel)
+                .foregroundStyle(Ink.accent)
+                .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget, alignment: .trailing)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(rowLabel(session))
-        .accessibilityHint("Adjust these times")
+        .accessibilityLabel("Add a session")
     }
 
-    /// The whole row read as one sentence, so a screen reader says more than
-    /// the two clock times and the duration.
-    private func rowLabel(_ session: SleepSession) -> String {
-        var parts = [
-            session.kind == .nap ? "Nap" : "Night",
-            Fmt.span(session.bedtime, session.wake),
-            "\(Fmt.duration(session.asleep)) asleep"
-        ]
-        if session.awake >= 10 * 60 { parts.append("\(Fmt.duration(session.awake)) awake") }
-        switch session.source {
-        case .pickup: parts.append("detected by the app")
-        case .health: parts.append("from Apple Health")
-        case .manual: parts.append("typed in by you")
+    private var emptyToday: String {
+        if store.sleeping { return "This sleep appears here once you are awake." }
+        if store.detection == .off {
+            return "Nothing recorded yet. Finding sleep automatically is off; you can turn it on in Settings."
         }
-        if !session.note.isEmpty { parts.append("has a note") }
-        return parts.joined(separator: ", ")
-    }
-
-    private func liveRow(_ bedtime: Date) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "moon.fill")
-                .font(.pickupMicro)
-                .foregroundStyle(Ink.positive)
-                .frame(width: 18)
-            Text(Fmt.span(bedtime, store.now))
-                .font(.pickupFootnote)
-                .monospacedDigit()
-                .foregroundStyle(Ink.text)
-            Spacer(minLength: 6)
-            Text(Fmt.duration(store.elapsed))
-                .font(.pickupFootnote)
-                .monospacedDigit()
-                .foregroundStyle(Ink.dim)
-        }
-        .frame(minHeight: Layout.minTarget)
+        return "Nothing recorded yet."
     }
 
     /// The day still owes a night. Offer the one the app would have guessed, and
@@ -519,24 +365,17 @@ struct NowView: View {
     private var nightHelper: some View {
         if let suggestion = store.suggestion(kind: .night, day: store.now) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("\(Fmt.span(suggestion.bedtime, suggestion.wake)) · \(suggestion.reason)")
-                    .font(.pickupCaption)
+                Text("Slept \(Fmt.span(suggestion.bedtime, suggestion.wake))? \(suggestion.reason)")
+                    .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    bannerButton("Add this night", symbol: "plus", primary: true) {
-                        add(suggestion)
-                    }
-                    bannerButton("Adjust", symbol: "slider.horizontal.3", primary: false) {
+                ButtonPair {
+                    PillButton(title: "Add this night") { add(suggestion) }
+                    PillButton(title: "Other times") {
                         adding = NewSession(day: store.now, kind: .night)
                     }
                 }
             }
-        } else {
-            Text("No night recorded yet. The + button adds one, opening on the best guess the app has.")
-                .font(.pickupCaption)
-                .foregroundStyle(Ink.dim)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -545,16 +384,13 @@ struct NowView: View {
             adding = NewSession(day: day, kind: .night)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "calendar.badge.plus")
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
-                Text("\(day.formatted(.dateTime.weekday(.abbreviated))) had no night")
-                    .font(.pickupCaption)
+                Text("Yesterday has no night")
+                    .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
                 Spacer(minLength: 6)
-                Text("Add")
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.dim)
+                Text("Add it")
+                    .font(.pickupLabel)
+                    .foregroundStyle(Ink.accent)
             }
             .frame(minHeight: Layout.minTarget)
             .contentShape(Rectangle())
@@ -564,24 +400,17 @@ struct NowView: View {
 
     private var strip: some View {
         let recent = Stats.dayTotals(store.sessions, days: 14, now: store.now)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("LAST 14")
-                    .font(.pickupMicro)
-                    .tracking(1.6)
-                    .foregroundStyle(Ink.faded)
-                Spacer()
-                Text(recent.isEmpty ? "—" : Fmt.compact(Stats.dailyAverage(store.sessions, days: 14, now: store.now)))
-                    .font(.pickupCaption)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-            }
-            NightStrip(days: recent, goal: store.prefs.goalHours)
+        let average = Stats.dailyAverage(store.sessions, days: 14, now: store.now)
+        return VStack(alignment: .leading, spacing: 14) {
+            SectionTitle(
+                "Last 14 days",
+                trailing: recent.isEmpty ? nil : "\(Fmt.duration(average)) a day"
+            )
+            NightStrip(days: recent, goal: store.prefs.goalHours, now: store.now)
                 .frame(height: 84)
-            Text("The line marks your \(Fmt.goal(store.prefs.goalHours)) goal. A dot marks a day with a nap.")
-                .font(.pickupMicro)
+            Text("The line is your \(Fmt.goal(store.prefs.goalHours)) goal.")
+                .font(.pickupCaption)
                 .foregroundStyle(Ink.faded)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .card()
@@ -589,55 +418,30 @@ struct NowView: View {
 
     // MARK: - Values
 
-    private var todaySessions: [SleepSession] {
-        store.sessionsOn(store.now)
-    }
-
-    private var hasNightToday: Bool {
-        todaySessions.contains { $0.kind == .night }
-    }
-
-    /// Yesterday looked exactly like a day that should carry a night and does not.
+    /// Yesterday, when it has no night and the log had already begun.
     private var missingYesterday: Date? {
         let calendar = Calendar.current
         guard
-            let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: store.now))
+            let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: store.now)),
+            store.sessions.contains(where: { $0.day < yesterday })
         else { return nil }
         return store.missingDays(back: 2).first { calendar.isDate($0, inSameDayAs: yesterday) }
     }
 
     private var todayAsleep: TimeInterval {
-        let recorded = todaySessions.reduce(0) { $0 + $1.asleep }
-        return recorded + (store.sleeping ? store.elapsed : 0)
-    }
-
-    /// The ring is the day, not the session: a nap already slept today counts
-    /// towards it, and the session in progress adds its time as it runs.
-    private var progress: Double {
-        let goal = store.prefs.goalHours * 3600
-        guard goal > 0 else { return 0 }
-        return min(1, todayAsleep / goal)
-    }
-
-    private var value: String {
-        if todayAsleep > 0 { return Fmt.duration(todayAsleep) }
-        return Fmt.goal(store.prefs.goalHours)
-    }
-
-    private var label: String {
-        todayAsleep <= 0 && !store.sleeping ? "GOAL" : "ASLEEP"
+        store.sessionsOn(store.now).reduce(0) { $0 + $1.asleep }
     }
 
     // MARK: - Actions
 
-    /// One tap on the offered rest. A rest that no longer fits — it overlaps a
-    /// night, say — opens the editor on that day instead of doing nothing.
-    private func addNap(_ offer: SleepSession) {
+    /// One tap on the offered rest. A rest that no longer fits, because it
+    /// overlaps a night, opens the editor on that day instead of doing nothing.
+    private func accept(_ offer: SleepSession) {
         switch store.acceptNapOffer() {
         case .saved?:
             Feedback.success(store.prefs.haptics)
         default:
-            adding = NewSession(day: offer.day, kind: .nap)
+            adding = NewSession(day: offer.day, kind: offer.kind)
         }
     }
 
@@ -650,5 +454,15 @@ struct NowView: View {
         case .conflict, .invalid:
             adding = NewSession(day: suggestion.wake, kind: suggestion.kind)
         }
+    }
+}
+
+/// Pickup's page in the phone's own settings, where a refused permission is
+/// changed.
+enum PhoneSettings {
+    @MainActor
+    static func open() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 }

@@ -125,16 +125,6 @@ struct NightDraft: Equatable, Sendable {
         settle(asleepFollowsWindow: follows)
     }
 
-    /// Takes back the times the app recorded when this session was detected.
-    mutating func apply(_ session: SleepSession) {
-        bedtime = session.bedtime
-        wake = session.wake
-        asleep = session.asleep
-        kind = session.kind
-        kindPinned = true
-        stages = session.stages
-    }
-
     /// True when the draft already holds exactly what was suggested, so a chip
     /// can show which one is in use.
     func matches(_ suggestion: SleepSuggestion) -> Bool {
@@ -201,12 +191,6 @@ struct NightDraft: Equatable, Sendable {
 
     // MARK: - Editing
 
-    mutating func setKind(_ next: SessionKind) {
-        kind = next
-        kindPinned = true
-        settle(asleepFollowsWindow: abs(asleep - window) < Self.filled)
-    }
-
     mutating func setBed(_ date: Date) {
         let follows = abs(asleep - window) < Self.filled
         bedtime = date
@@ -217,6 +201,47 @@ struct NightDraft: Equatable, Sendable {
         let follows = abs(asleep - window) < Self.filled
         wake = date
         settle(asleepFollowsWindow: follows)
+    }
+
+    /// Sets the bedtime from a clock, which says nothing about the date: it is
+    /// the last time the clock showed that before the wake. Dragging 23:00 to
+    /// 00:30 is going to bed later the same night, not a day and a half in bed.
+    mutating func setBedClock(_ time: Date, calendar: Calendar = .current) {
+        setBed(Self.last(time, before: wake, calendar: calendar))
+        fitKind()
+    }
+
+    /// Sets the wake from a clock. The wake day stays, and the bedtime keeps its
+    /// clock time on whichever side of midnight now comes before the wake.
+    mutating func setWakeClock(_ time: Date, calendar: Calendar = .current) {
+        let parts = calendar.dateComponents([.hour, .minute], from: time)
+        guard let moved = calendar.date(
+            bySettingHour: parts.hour ?? 0,
+            minute: parts.minute ?? 0,
+            second: 0,
+            of: wake
+        ) else { return }
+        let follows = abs(asleep - window) < Self.filled
+        wake = moved
+        bedtime = Self.last(bedtime, before: moved, calendar: calendar)
+        settle(asleepFollowsWindow: follows)
+        fitKind()
+    }
+
+    private static func last(_ time: Date, before end: Date, calendar: Calendar) -> Date {
+        let parts = calendar.dateComponents([.hour, .minute], from: time)
+        return calendar.nextDate(
+            after: end,
+            matching: DateComponents(hour: parts.hour ?? 0, minute: parts.minute ?? 0),
+            matchingPolicy: .nextTime,
+            direction: .backward
+        ) ?? time
+    }
+
+    /// The window is what makes a sleep a night or a nap, so the kind follows it
+    /// instead of leaving a switch to be found and flipped by hand.
+    mutating func fitKind() {
+        kind = SessionKind(window: window)
     }
 
     mutating func moveBed(by delta: TimeInterval) {

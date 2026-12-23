@@ -12,9 +12,12 @@ enum SleepMerge {
         if a.source != .health, b.source != .health {
             if a.source == .manual, b.source != .manual { return keepingReview(a, a, b) }
             if b.source == .manual, a.source != .manual { return keepingReview(b, a, b) }
-            let chosen = a.window >= b.window ? a : b
-            return keepingReview(withAwake(chosen, a, b), a, b)
+            return keepingReview(withAwake(better(a, b), a, b), a, b)
         }
+
+        // Times someone typed or corrected are theirs. A press of the button
+        // is not: Health may still know better when that sleep really ended.
+        if let typed = [a, b].first(where: { $0.source == .manual && $0.reviewed }) { return typed }
 
         let health = a.source == .health ? a : b
         let pickup = a.source == .health ? b : a
@@ -26,7 +29,11 @@ enum SleepMerge {
 
         var wake = health.wake
         let delta = pickup.wake.timeIntervalSince(health.wake)
-        if delta >= -1800, delta <= 3 * 3600 {
+        // Motion sees the pickup itself. A time the app was opened, or a usual
+        // wake, says nothing Health does not know better.
+        let trusted = pickup.source == .manual || SleepBasis.rank(pickup.basis) >= 2
+        let reach: TimeInterval = trusted ? 3 * 3600 : 45 * 60
+        if delta >= -1800, delta <= reach {
             wake = max(health.wake, pickup.wake)
         }
 
@@ -50,6 +57,38 @@ enum SleepMerge {
     static func adopting(_ existing: SleepSession, _ incoming: SleepSession) -> SleepSession {
         var result = merge(existing, incoming)
         result.id = existing.id
+        // Whatever the times became, what was written about them stays.
+        result.note = existing.note.isEmpty ? incoming.note : existing.note
+        return result
+    }
+
+    /// The better of two detections of one sleep. Times that were accepted are
+    /// only ever extended. Otherwise the better measurement wins whatever its
+    /// length: a gap that ran on until the app was opened at 14:00 must not
+    /// beat the motion that saw the phone picked up at 07:00. Two readings of
+    /// the motion history go to the second, which had more of it to read.
+    private static func better(_ a: SleepSession, _ b: SleepSession) -> SleepSession {
+        // The button knows when it was pressed; motion knows the rest.
+        if a.basis == .marked, b.basis == .motion { return keepingBedtime(of: a, wakingWith: b) }
+        if b.basis == .marked, a.basis == .motion { return keepingBedtime(of: b, wakingWith: a) }
+        if !a.reviewed, !b.reviewed {
+            let first = SleepBasis.rank(a.basis)
+            let second = SleepBasis.rank(b.basis)
+            if first != second { return first > second ? a : b }
+            if a.basis == .motion { return b }
+        }
+        return a.window >= b.window ? a : b
+    }
+
+    private static func keepingBedtime(
+        of marked: SleepSession,
+        wakingWith seen: SleepSession
+    ) -> SleepSession {
+        guard !marked.reviewed || seen.wake > marked.wake else { return marked }
+        var result = marked
+        result.wake = seen.wake
+        result.kind = SessionKind(window: result.window)
+        result.asleep = result.window
         return result
     }
 
@@ -127,6 +166,32 @@ enum Probe {
         let base = target ?? date.addingTimeInterval(fallback)
         return min(base, date.addingTimeInterval(horizon))
     }
+
+    /// When to look again after a probe ran. A recorded night, or a day too far
+    /// gone to still be the morning, waits for the next one; otherwise the
+    /// night is probably not over, so it is tried again soon.
+    static func following(
+        _ date: Date,
+        recorded: Bool,
+        sessions: [SleepSession],
+        calendar: Calendar = .current
+    ) -> Date {
+        let hour = calendar.component(.hour, from: date)
+        let over: Bool
+        if let typical = Stats.typicalWake(sessions) {
+            var since = Stats.minuteOfNight(date) - Stats.minuteOfNight(typical)
+            if since < 0 { since += 1440 }
+            over = since > 6 * 60 && since < 18 * 60
+        } else {
+            over = hour > lastHour
+        }
+        guard recorded || over else { return after(date, recorded: false) }
+        return next(from: date.addingTimeInterval(settle), sessions: sessions, calendar: calendar)
+    }
+
+    /// The last hour a probe is still about the night that just ended, when
+    /// there is no usual wake to measure from.
+    static let lastHour = 15
 
     /// A probe that arrived too early is retried soon instead of waiting a day.
     static func after(_ date: Date, recorded: Bool) -> Date {
