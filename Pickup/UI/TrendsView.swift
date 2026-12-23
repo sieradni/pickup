@@ -78,7 +78,7 @@ struct TrendsView: View {
                 Button {
                     range = value
                 } label: {
-                    Text(label(value))
+                    Text(typeSize.isAccessibilitySize ? shortLabel(value) : label(value))
                         .font(.pickupLabel)
                         .foregroundStyle(range == value ? Ink.bg : Ink.dim)
                         .lineLimit(1)
@@ -93,6 +93,7 @@ struct TrendsView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(label(value))
                 .accessibilityAddTraits(range == value ? .isSelected : [])
             }
         }
@@ -105,6 +106,16 @@ struct TrendsView: View {
         case 14: return "2 weeks"
         case 30: return "Month"
         default: return "3 months"
+        }
+    }
+
+    /// Three equal columns are too narrow for the full words in very large
+    /// type. VoiceOver still reads those.
+    private func shortLabel(_ days: Int) -> String {
+        switch days {
+        case 14: return "2 wk"
+        case 30: return "1 mo"
+        default: return "3 mo"
         }
     }
 

@@ -297,16 +297,24 @@ struct NightSheet: View {
         .card()
     }
 
-    private func rowTitle(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 12) {
+    private func rowTitle(_ title: String, symbol: String, detail: String? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: symbol)
                 .font(.pickupFootnote)
                 .foregroundStyle(Ink.accent)
                 .frame(minWidth: 22)
                 .accessibilityHidden(true)
-            Text(title)
-                .font(.pickupLabel)
-                .foregroundStyle(Ink.text)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.pickupLabel)
+                    .foregroundStyle(Ink.text)
+                if let detail {
+                    Text(detail)
+                        .font(.pickupFootnote)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.dim)
+                }
+            }
         }
     }
 
@@ -398,14 +406,8 @@ struct NightSheet: View {
     /// no waking exactly as long as its window.
     private var awakeRow: some View {
         AdaptiveRow {
-            VStack(alignment: .leading, spacing: 2) {
-                rowTitle("Awake in between", symbol: "bed.double.fill")
-                Text(awakeText)
-                    .font(.pickupFootnote)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.dim)
-            }
-            .accessibilityHidden(true)
+            rowTitle("Awake in between", symbol: "bed.double.fill", detail: awakeText)
+                .accessibilityHidden(true)
         } control: {
             Stepper {
                 Text("Awake in between, \(awakeText)")
@@ -445,7 +447,7 @@ struct NightSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle("Note")
             TextField(
-                "Travel, illness, anything worth remembering",
+                "Anything worth remembering",
                 text: $draft.note,
                 axis: .vertical
             )
