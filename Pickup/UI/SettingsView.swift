@@ -4,6 +4,7 @@ import UIKit
 struct SettingsView: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 24
 
     var body: some View {
@@ -94,7 +95,7 @@ struct SettingsView: View {
             toggleRow(
                 symbol: "sun.horizon.fill",
                 title: "Ask about daytime rests",
-                detail: "A long rest by day is a question first. It never counts by itself.",
+                detail: "When this phone lies still for a while by day, Now asks if you slept.",
                 isOn: Binding(
                     get: { store.prefs.napDetection },
                     set: { value in Task { await store.setNapDetection(value) } }
@@ -196,11 +197,13 @@ struct SettingsView: View {
     ) -> some View {
         Toggle(isOn: isOn) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.pickupFootnote)
-                    .foregroundStyle(Ink.accent)
-                    .frame(width: iconWidth)
-                    .accessibilityHidden(true)
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: symbol)
+                        .font(.pickupFootnote)
+                        .foregroundStyle(Ink.accent)
+                        .frame(width: iconWidth)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.pickupLabel)

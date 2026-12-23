@@ -35,7 +35,7 @@ final class RestartChecks: XCTestCase {
     /// The same folder opened afresh, which is what a relaunch sees.
     @MainActor
     private func open() -> Store {
-        let store = Store(folder: folder) { _ in }
+        let store = Store(folder: folder, schedule: { _ in }, notifier: QuietNotifier())
         store.load()
         store.setHaptics(false)
         return store

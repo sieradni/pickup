@@ -3,6 +3,7 @@ import SwiftUI
 struct LogView: View {
     @EnvironmentObject private var store: Store
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing: NightRef?
     @State private var adding: NewSession?
     @State private var clearing: Clearing?
@@ -67,6 +68,7 @@ struct LogView: View {
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+            .clearOfStatusBar()
 
             if let label = store.undoLabel {
                 UndoBanner(label: label) { store.undoLastChange() }
@@ -177,30 +179,46 @@ struct LogView: View {
         }
     }
 
+    @ViewBuilder
     private func dayRow(_ entry: DayEntry) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            dayLabel(entry)
-            if entry.sessions.isEmpty {
-                gapRow(entry.day)
-            } else {
-                VStack(alignment: .trailing, spacing: 0) {
-                    ForEach(entry.sessions) { session in
-                        SessionRow(session: session) {
-                            editing = NightRef(id: session.id)
-                        }
-                        .contextMenu { actions(session) }
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.day.formatted(.dateTime.weekday(.wide).day()))
+                    .font(.pickupHeadline)
+                    .foregroundStyle(Ink.dim)
+                sessions(entry)
+            }
+            .padding(.vertical, 10)
+        } else {
+            HStack(alignment: .top, spacing: 14) {
+                dayLabel(entry)
+                sessions(entry)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func sessions(_ entry: DayEntry) -> some View {
+        if entry.sessions.isEmpty {
+            gapRow(entry.day)
+        } else {
+            VStack(alignment: .trailing, spacing: 0) {
+                ForEach(entry.sessions) { session in
+                    SessionRow(session: session) {
+                        editing = NightRef(id: session.id)
                     }
-                    if entry.sessions.count > 1 {
-                        Text("\(Fmt.duration(entry.total)) in all")
-                            .font(.pickupCaption)
-                            .monospacedDigit()
-                            .foregroundStyle(Ink.dim)
-                            .padding(.bottom, 8)
-                    }
+                    .contextMenu { actions(session) }
+                }
+                if entry.sessions.count > 1 {
+                    Text("\(Fmt.duration(entry.total)) in all")
+                        .font(.pickupCaption)
+                        .monospacedDigit()
+                        .foregroundStyle(Ink.dim)
+                        .padding(.bottom, 8)
                 }
             }
         }
-        .padding(.vertical, 4)
     }
 
     private func dayLabel(_ entry: DayEntry) -> some View {

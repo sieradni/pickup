@@ -13,8 +13,10 @@ struct IconFace: View {
         Image(systemName: symbol)
             .font(.pickupHeadline)
             .foregroundStyle(Ink.text)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .padding(8)
             .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget)
-            .background(Ink.surface, in: Circle())
+            .background(Ink.control, in: Circle())
             .contentShape(Circle())
     }
 }
@@ -24,11 +26,19 @@ struct SleepRing: View {
     var gradient: LinearGradient
     var lineWidth: CGFloat = 16
 
-    private var trimmed: Double { min(1, max(0.004, progress)) }
+    /// Nothing slept is an empty ring: a round cap would draw a dot.
+    private var started: Bool { progress > 0.002 }
+    private var trimmed: Double { min(1, max(0, progress)) }
 
     var body: some View {
         ZStack {
             Circle().stroke(Ink.surface, lineWidth: lineWidth)
+            if started { arc }
+        }
+    }
+
+    private var arc: some View {
+        ZStack {
             Circle()
                 .trim(from: 0, to: trimmed)
                 .stroke(gradient, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
@@ -93,12 +103,36 @@ struct PillButton: View {
                     if primary {
                         Capsule().fill(Glow.sleep)
                     } else {
-                        Capsule().fill(Ink.surface)
+                        Capsule().fill(Ink.control)
                     }
                 }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A title with its value or control beside it, or above it once the type is
+/// too large for both to fit on a line.
+struct AdaptiveRow<Title: View, Control: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var title: Title
+    @ViewBuilder var control: Control
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                title
+                control
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 12) {
+                title
+                Spacer(minLength: 6)
+                control
+            }
+        }
     }
 }
 
@@ -158,43 +192,72 @@ struct AskCard<Actions: View>: View {
 /// One session in a list, the same on Now and in the Log: when, what, how the
 /// app knows, and how long.
 struct SessionRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var session: SleepSession
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: session.kind.symbol)
-                    .font(.pickupFootnote)
-                    .foregroundStyle(session.kind == .nap ? SleepTint.nap : SleepTint.full)
-                    .frame(minWidth: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Fmt.span(session.bedtime, session.wake))
-                        .font(.pickupLabel)
-                        .monospacedDigit()
-                        .foregroundStyle(Ink.text)
-                    Text(Provenance.detail(session))
-                        .font(.pickupCaption)
-                        .foregroundStyle(Ink.faded)
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: 6)
-                Text(Fmt.duration(session.asleep))
-                    .font(.pickupLabel)
-                    .monospacedDigit()
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.pickupMicro)
-                    .foregroundStyle(Ink.faded)
+            if typeSize.isAccessibilitySize {
+                stacked
+            } else {
+                line
             }
-            .padding(.vertical, 6)
-            .frame(minHeight: Layout.minTarget)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Provenance.spoken(session))
         .accessibilityHint("Opens it to adjust")
+    }
+
+    /// Very large type has no room for a second column.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Fmt.duration(session.asleep))
+                .font(.pickupHeadline)
+                .foregroundStyle(Ink.text)
+            Text(Fmt.span(session.bedtime, session.wake))
+                .font(.pickupFootnote)
+                .foregroundStyle(Ink.text)
+            Text(Provenance.detail(session))
+                .font(.pickupCaption)
+                .foregroundStyle(Ink.dim)
+        }
+        .monospacedDigit()
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+
+    private var line: some View {
+        HStack(spacing: 12) {
+            Image(systemName: session.kind.symbol)
+                .font(.pickupFootnote)
+                .foregroundStyle(session.kind == .nap ? SleepTint.nap : SleepTint.full)
+                .frame(minWidth: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Fmt.span(session.bedtime, session.wake))
+                    .font(.pickupLabel)
+                    .monospacedDigit()
+                    .foregroundStyle(Ink.text)
+                Text(Provenance.detail(session))
+                    .font(.pickupCaption)
+                    .foregroundStyle(Ink.faded)
+            }
+            .multilineTextAlignment(.leading)
+            Spacer(minLength: 6)
+            Text(Fmt.duration(session.asleep))
+                .font(.pickupLabel)
+                .monospacedDigit()
+                .foregroundStyle(Ink.text)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.pickupMicro)
+                .foregroundStyle(Ink.faded)
+        }
+        .padding(.vertical, 6)
+        .frame(minHeight: Layout.minTarget)
+        .contentShape(Rectangle())
     }
 }
 

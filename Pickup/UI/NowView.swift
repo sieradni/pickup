@@ -41,6 +41,7 @@ struct NowView: View {
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+            .clearOfStatusBar()
 
             if let label = store.undoLabel {
                 UndoBanner(label: label) { store.undoLastChange() }
@@ -150,6 +151,7 @@ struct NowView: View {
                     Text("Accept this and \(others) earlier")
                         .font(.pickupLabel)
                         .foregroundStyle(Ink.accent)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: Layout.minTarget)
                         .contentShape(Rectangle())
@@ -246,11 +248,13 @@ struct NowView: View {
                 Label(buttonTitle, systemImage: buttonSymbol)
                     .font(.pickupBody)
                     .foregroundStyle(buttonInk)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 56)
                     .background {
                         if store.justStarted {
-                            Capsule().fill(Ink.surface)
+                            Capsule().fill(Ink.control)
                         } else if store.sleeping {
                             Capsule().fill(Glow.dawn)
                         } else {
@@ -300,6 +304,8 @@ struct NowView: View {
                 SectionTitle("Today")
                 addMenu
             }
+            // The menu is a full target, taller than the title beside it.
+            .padding(.vertical, -9)
 
             if entries.isEmpty {
                 Text(emptyToday)

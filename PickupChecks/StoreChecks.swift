@@ -36,7 +36,7 @@ final class StoreChecks: XCTestCase {
     /// scheduler is not part of what is being checked.
     @MainActor
     private func open(clock: @escaping () -> Date = { Date() }) -> Store {
-        let store = Store(folder: folder, schedule: { _ in }, clock: clock)
+        let store = Store(folder: folder, schedule: { _ in }, notifier: QuietNotifier(), clock: clock)
         store.load()
         store.setHaptics(false)
         return store

@@ -315,7 +315,7 @@ final class ResilienceChecks: XCTestCase {
 
     @MainActor
     private func open() -> Store {
-        let store = Store(folder: folder) { _ in }
+        let store = Store(folder: folder, schedule: { _ in }, notifier: QuietNotifier())
         store.load()
         return store
     }

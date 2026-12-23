@@ -41,6 +41,7 @@ struct TrendsView: View {
                 .padding(.bottom, 30)
             }
             .scrollIndicators(.hidden)
+            .clearOfStatusBar()
 
             if let label = store.undoLabel {
                 UndoBanner(label: label) { store.undoLastChange() }
@@ -167,9 +168,9 @@ struct TrendsView: View {
             ) {
                 Tile(value: Fmt.duration(average), label: "asleep a day, naps included")
                 Tile(value: percent(Stats.efficiency(current)), label: "of your time in bed asleep")
-                Tile(value: clock(nights.map(\.bedtime)), label: "to bed")
-                Tile(value: clock(nights.map(\.wake)), label: "awake")
-                Tile(value: regularity, label: "regular: the same hours asleep from day to day")
+                Tile(value: clock(nights.map(\.bedtime)), label: "went to bed")
+                Tile(value: clock(nights.map(\.wake)), label: "woke up")
+                Tile(value: regularity, label: "regular, each day against the one before")
                 Tile(value: Fmt.duration(debt), label: "under your goal over the last 7 days")
             }
         }

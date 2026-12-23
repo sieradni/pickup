@@ -434,7 +434,7 @@ enum Insights {
                         symbol: "calendar",
                         value: Fmt.signedHours(delta),
                         label: "on weekends",
-                        text: "You sleep \(Fmt.duration(abs(delta) * 3600)) \(delta < 0 ? "less" : "more") at weekends than on weekdays."
+                        text: "You sleep \(Fmt.duration(abs(delta) * 3600)) \(delta < 0 ? "less" : "more") on weekends than on weekdays."
                     )
                 )
             }

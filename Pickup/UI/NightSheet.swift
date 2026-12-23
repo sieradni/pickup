@@ -328,9 +328,9 @@ struct NightSheet: View {
     }
 
     private var dayRow: some View {
-        HStack(spacing: 12) {
+        AdaptiveRow {
             rowTitle("Woke up on", symbol: "calendar")
-            Spacer(minLength: 6)
+        } control: {
             DatePicker(
                 "Woke up on",
                 selection: Binding(
@@ -362,48 +362,59 @@ struct NightSheet: View {
         nudge: @escaping (TimeInterval) -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 12) {
+            AdaptiveRow {
                 rowTitle(title, symbol: symbol)
-                Spacer(minLength: 6)
+            } control: {
                 DatePicker(title, selection: date, displayedComponents: .hourAndMinute)
                     .labelsHidden()
                     .datePickerStyle(.compact)
                     .frame(minHeight: Layout.minTarget)
             }
-            HStack(spacing: 8) {
+            AdaptiveRow {
                 Text(date.wrappedValue.formatted(.dateTime.weekday(.wide).day()))
                     .font(.pickupFootnote)
                     .foregroundStyle(Ink.dim)
-                Spacer(minLength: 0)
-                chip("−15m", spoken: "\(title) 15 minutes earlier") {
-                    nudge(-15 * 60)
-                    draft.fitKind()
-                }
-                chip("+15m", spoken: "\(title) 15 minutes later") {
-                    nudge(15 * 60)
-                    draft.fitKind()
+            } control: {
+                HStack(spacing: 8) {
+                    chip("−15m", spoken: "\(title) 15 minutes earlier") {
+                        nudge(-15 * 60)
+                        draft.fitKind()
+                    }
+                    chip("+15m", spoken: "\(title) 15 minutes later") {
+                        nudge(15 * 60)
+                        draft.fitKind()
+                    }
                 }
             }
         }
         .padding(.vertical, 8)
     }
 
+    private var awakeText: String {
+        draft.awake < 60 ? "None" : Fmt.duration(draft.awake)
+    }
+
     /// Time awake inside the window. Counting up from none keeps a night with
     /// no waking exactly as long as its window.
     private var awakeRow: some View {
-        Stepper {
+        AdaptiveRow {
             VStack(alignment: .leading, spacing: 2) {
                 rowTitle("Awake in between", symbol: "bed.double.fill")
-                Text(draft.awake < 60 ? "None" : Fmt.duration(draft.awake))
+                Text(awakeText)
                     .font(.pickupFootnote)
                     .monospacedDigit()
                     .foregroundStyle(Ink.dim)
-                    .padding(.leading, 34)
             }
-        } onIncrement: {
-            draft.setSlept(draft.asleep - 5 * 60)
-        } onDecrement: {
-            draft.setSlept(draft.asleep + 5 * 60)
+            .accessibilityHidden(true)
+        } control: {
+            Stepper {
+                Text("Awake in between, \(awakeText)")
+            } onIncrement: {
+                draft.setSlept(draft.asleep - 5 * 60)
+            } onDecrement: {
+                draft.setSlept(draft.asleep + 5 * 60)
+            }
+            .labelsHidden()
         }
         .padding(.vertical, 8)
         .frame(minHeight: Layout.rowHeight)
@@ -417,7 +428,7 @@ struct NightSheet: View {
                 .foregroundStyle(Ink.text)
                 .padding(.horizontal, 12)
                 .frame(minWidth: Layout.minTarget, minHeight: Layout.minTarget)
-                .background(Ink.surface, in: Capsule())
+                .background(Ink.control, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

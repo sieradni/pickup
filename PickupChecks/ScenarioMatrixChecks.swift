@@ -69,7 +69,7 @@ final class ScenarioMatrixChecks: XCTestCase {
 
     @MainActor
     private func open(_ motion: FakeMotion) -> Store {
-        let store = Store(folder: folder, schedule: { _ in }, motion: motion)
+        let store = Store(folder: folder, schedule: { _ in }, motion: motion, notifier: QuietNotifier())
         store.load()
         store.setHaptics(false)
         return store

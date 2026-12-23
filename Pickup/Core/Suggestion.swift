@@ -272,7 +272,9 @@ enum SleepSuggestions {
     /// Keeps only what could really be recorded on that day: not in the future,
     /// the right length for its kind, and clear of everything already stored.
     /// A nap that would sit on another session slides earlier before it is
-    /// dropped, which is what a second nap of the day usually needs.
+    /// dropped, which is what a second nap of the day usually needs. It is then
+    /// no longer the time it was named after, so it says what it is instead and
+    /// comes last.
     private static func accepted(
         _ offers: [SleepSuggestion],
         kind: SessionKind,
@@ -280,6 +282,7 @@ enum SleepSuggestions {
         now: Date
     ) -> [SleepSuggestion] {
         var result: [SleepSuggestion] = []
+        var slid: SleepSuggestion?
         var seen = Set<String>()
 
         for offer in offers {
@@ -292,10 +295,19 @@ enum SleepSuggestions {
                     continue
                 }
                 let key = "\(Int(candidate.bedtime.timeIntervalSince1970 / 60))-\(Int(candidate.wake.timeIntervalSince1970 / 60))"
-                if seen.insert(key).inserted { result.append(candidate) }
+                if candidate.bedtime == offer.bedtime {
+                    if seen.insert(key).inserted { result.append(candidate) }
+                } else if slid == nil {
+                    candidate.label = "Earlier that day"
+                    candidate.reason = "As long as your naps tend to be, at a time that was free."
+                    slid = candidate
+                }
                 break
             }
             if result.count == 3 { break }
+        }
+        if let slid, result.count < 3, !result.contains(where: { $0.id == slid.id }) {
+            result.append(slid)
         }
         return result
     }
@@ -352,8 +364,9 @@ enum SleepSuggestions {
     /// the app reads nights on, placed on the night that ends on `wakeDay`.
     private static func nightAxis(_ minutes: Double, on wakeDay: Date, calendar: Calendar) -> Date {
         let evening = calendar.date(byAdding: .day, value: -1, to: wakeDay) ?? wakeDay
-        let base = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: evening) ?? evening
-        return base.addingTimeInterval(minutes * 60)
+        let clock = 18 * 60 + Int(minutes.rounded())
+        let day = clock < 1440 ? evening : wakeDay
+        return dayTime(Double(clock % 1440), on: day, calendar: calendar)
     }
 
     private static func minuteOfDay(_ date: Date, calendar: Calendar) -> Double {
@@ -362,7 +375,11 @@ enum SleepSuggestions {
     }
 
     private static func dayTime(_ minutes: Double, on day: Date, calendar: Calendar) -> Date {
-        calendar.startOfDay(for: day).addingTimeInterval(minutes * 60)
+        // Set as a clock time, not counted from midnight: twice a year those
+        // are an hour apart.
+        let clock = min(1439, max(0, Int(minutes.rounded())))
+        return calendar.date(bySettingHour: clock / 60, minute: clock % 60, second: 0, of: day)
+            ?? calendar.startOfDay(for: day).addingTimeInterval(minutes * 60)
     }
 
     /// The same clock times, moved onto the night that ends on `wakeDay`.

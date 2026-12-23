@@ -230,4 +230,17 @@ final class SuggestionChecks: XCTestCase {
             XCTAssertLessThan(option.window, SessionKind.napCeiling)
         }
     }
+
+    /// The last nap's own time is taken, so what is offered is another time and
+    /// must not be called the last nap.
+    func testANapMovedOutOfTheWayIsNotCalledTheLastOne() {
+        let nap = SleepSession(bedtime: at(0, 10, 40), wake: at(0, 11, 50), source: .manual)
+        let options = SleepSuggestions.napOptions(for: at(0, 0), sessions: [nap], now: at(0, 16))
+        XCTAssertFalse(options.isEmpty)
+        for option in options {
+            XCTAssertNotEqual(option.label, "Last nap")
+            XCTAssertFalse(option.reason.contains("same times"))
+            XCTAssertLessThanOrEqual(option.wake, nap.bedtime)
+        }
+    }
 }

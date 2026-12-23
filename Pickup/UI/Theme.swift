@@ -24,6 +24,9 @@ enum Ink {
     static let warning = Color(hex: Palette.warning)
     static let danger = Color(hex: Palette.danger)
     static let line = Color.white.opacity(0.07)
+    /// The fill of a control that is not the main one. Light enough to read as
+    /// a button on a card as well as on the sky.
+    static let control = Color.white.opacity(0.1)
 }
 
 enum Glow {
@@ -72,6 +75,20 @@ extension Font {
     static let pickupFootnote = Font.system(.footnote, design: .rounded, weight: .medium)
     static let pickupCaption = Font.system(.caption, design: .rounded, weight: .medium)
     static let pickupMicro = Font.system(.caption2, design: .rounded, weight: .bold)
+}
+
+extension View {
+    /// Fades content out before it reaches the clock and the battery, which a
+    /// scrolled screen would otherwise run into.
+    func clearOfStatusBar() -> some View {
+        mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 10)
+                Color.black
+            }
+        }
+    }
 }
 
 struct NightSky: View {

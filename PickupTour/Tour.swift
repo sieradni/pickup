@@ -49,6 +49,7 @@ final class Tour: XCTestCase {
         press("Nap")
         XCTAssertTrue(app.buttons["Save"].waitForExistence(timeout: 5))
         shoot("11 New nap")
+        press("Woke up 15 minutes earlier")
         press("Cancel")
 
         tab("Now")
@@ -75,6 +76,16 @@ final class Tour: XCTestCase {
         XCTAssertTrue(night.waitForExistence(timeout: 5))
         night.tap()
         shoot("18 Editor, large type")
+        app.swipeUp()
+        shoot("19 Editor, large type, lower half")
+        press("Cancel")
+        tab("Now")
+        app.swipeDown()
+        app.swipeDown()
+        press("Settings")
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        shoot("20 Settings, large type")
     }
 
     // MARK: - Steps
